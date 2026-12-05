@@ -10,9 +10,12 @@ common/                shared across all machines
   bin/
     fixdisplays        best monitor layout via Mutter DBus (one-shot)
     fixdisplays-watch  runs fixdisplays on Mutter MonitorsChanged
+    fixaudio           best audio output/input via pactl (one-shot)
+    fixaudio-watch     runs fixaudio on PipeWire card/sink/source changes
     ssh-agent-check    makes gcr-ssh-agent the only SSH agent (--fix)
   systemd/user/
     fixdisplays.service
+    fixaudio.service
   applications/
     kill-chat-apps.desktop  dash button that pkills Discord and Zoom
   sysctl.d/
@@ -101,6 +104,32 @@ to GCR's. Don't start `ssh-agent` or `gnome-keyring-daemon` by hand.
   `~/.config/monitors.xml`) — the escape hatch for flapping configs.
 
 State: `~/.cache/fixdisplays/history.json` (auto-trimmed).
+
+## What `fixaudio` does
+
+WirePlumber remembers the last output you picked, so after a day on the
+laptop speaker or a monitor's HDMI audio at the office it keeps using that
+at home even with the headphone jack plugged in. `fixaudio` ranks what is
+actually connected and sets the system default, which Zoom's "Same as
+system" follows.
+
+- Output: Bluetooth > headphone jack > USB > laptop speaker > HDMI/DP.
+- Input: Bluetooth > headset jack mic > USB (webcam) > laptop mics.
+- Devices whose port reports "not available" (unplugged jack, HDMI with no
+  monitor) and virtual sinks (Zoom's `zoomcombine`, loopbacks) are skipped.
+- Unmutes the chosen device and raises it to `MIN_VOLUME_PCT` if lower.
+  Streams playing on the old default are moved to the new one.
+- Only acts when the set of usable devices changes, so a device you pick by
+  hand sticks until something is plugged in or unplugged. The last set is
+  kept in `$XDG_RUNTIME_DIR/fixaudio.json`, so every login converges once.
+
+```sh
+fixaudio --status                      # ranked devices and the pick
+fixaudio --force                       # apply now
+journalctl --user -u fixaudio -f       # live log
+```
+
+Change the order with `SINK_RANK` / `SOURCE_RANK` in `common/bin/fixaudio`.
 
 ## Verify
 

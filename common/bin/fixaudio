@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+#
+# ─────────────────────────────────────────────────────────────
+# Source: https://github.com/SomeEngineer42/workstation
+#   Path in repo:  common/bin/fixaudio
+#   Installed to:  ~/.local/bin/fixaudio  (a copy, not a symlink)
+#
+# If you're reading this on the machine and want to change it,
+# edit the file in the workstation repo and re-run install.sh.
+# Do not edit the installed copy directly — install.sh will
+# overwrite it on the next run.
+# ─────────────────────────────────────────────────────────────
+"""Pick the best audio output and input whenever the set of devices changes.
+
+WirePlumber remembers the last output you picked (say the laptop speaker or
+a monitor's HDMI audio at the office) and keeps using it when you get home,
+because that device still exists. This script ranks what is actually plugged
+in and sets the system default, which Zoom's "Same as system" follows.
+
+It acts only when the set of usable devices differs from the last time it
+acted, so picking a different device by hand sticks until something is
+plugged in or unplugged.
+
+  fixaudio            converge now (no-op if devices unchanged)
+  fixaudio --force    converge even if devices are unchanged
+  fixaudio --status   show ranked devices and what would be chosen
+"""
+
+import json
+import os
+import subprocess
+import sys
+
+# Lower index wins. A plugged 3.5mm jack beats the laptop speaker and
+# monitor (HDMI/DP) audio; a Bluetooth headset beats everything because
+# connecting it is deliberate.
+SINK_RANK = ("bluetooth", "jack", "usb", "speaker", "hdmi")
+SOURCE_RANK = ("bluetooth", "headset", "usb", "internal")
+
+# Unmuting a device left at 0% volume still gives silence; bump it to this.
+MIN_VOLUME_PCT = 30
+
+STATE = os.path.join(
+    os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}",
+    "fixaudio.json",
+)
+
+
+def log(msg):
+    print(f"fixaudio: {msg}", flush=True)
+
+
+def pactl_json(*args):
+    out = subprocess.run(
+        ["pactl", "-f", "json", *args], check=True, capture_output=True, text=True
+    ).stdout
+    return json.loads(out)
+
+
+def pactl(*args):
+    subprocess.run(["pactl", *args], check=False)
+
+
+def active_port(node):
+    want = node.get("active_port")
+    for p in node.get("ports") or []:
+        if p.get("name") == want:
+            return p
+    return None
+
+
+def classify(node, kind):
+    """Return the rank category for a sink/source, or None to ignore it."""
+    props = node.get("properties") or {}
+    if props.get("device.class") == "monitor" or node["name"].endswith(".monitor"):
+        return None
+    api = props.get("device.api")
+    if api == "bluez5":
+        return "bluetooth"
+    if api != "alsa":
+        return None  # virtual sinks (zoomcombine, auto_null, loopbacks)
+
+    port = active_port(node)
+    if port and port.get("availability") == "not available":
+        return None  # jack unplugged, HDMI with no monitor, etc.
+
+    if props.get("device.bus") == "usb":
+        return "usb"
+
+    ptype = (port or {}).get("type", "")
+    pname = ((port or {}).get("name") or "").lower()
+    if kind == "sink":
+        if ptype in ("Headphones", "Headset", "Line") or "headphone" in pname:
+            return "jack"
+        if ptype == "Speaker":
+            return "speaker"
+        if ptype in ("HDMI", "DisplayPort", "SPDIF"):
+            return "hdmi"
+        return "speaker"
+    if ptype == "Headset" or "headset" in pname:
+        return "headset"
+    return "internal"
+
+
+def ranked(kind):
+    rank = SINK_RANK if kind == "sink" else SOURCE_RANK
+    out = []
+    for node in pactl_json("list", f"{kind}s"):
+        cat = classify(node, kind)
+        if cat in rank:
+            out.append((rank.index(cat), cat, node))
+    out.sort(key=lambda t: t[0])
+    return out
+
+
+def volume_pct(node):
+    vals = [
+        int(str(ch.get("value_percent", "0")).rstrip("%") or 0)
+        for ch in (node.get("volume") or {}).values()
+    ]
+    return max(vals) if vals else 0
+
+
+def converge(kind, current_default):
+    """Set the best device as default, unmute it, and move streams over."""
+    choices = ranked(kind)
+    if not choices:
+        log(f"no usable {kind}")
+        return
+    _, cat, best = choices[0]
+    name = best["name"]
+    Kind = kind.upper()
+
+    log(f"best {kind}: {name} ({cat})")
+    if name != current_default:
+        pactl(f"set-default-{kind}", name)
+        log(f"default {kind} -> {name} ({cat}), was {current_default}")
+        # Streams pinned to the old default don't follow it; move them.
+        stream = "sink-input" if kind == "sink" else "source-output"
+        # Streams the user routed elsewhere on purpose are left alone.
+        old_index = next(
+            (
+                n["index"]
+                for n in pactl_json("list", f"{kind}s")
+                if n["name"] == current_default
+            ),
+            None,
+        )
+        if old_index is not None:
+            for s in pactl_json("list", f"{stream}s"):
+                if s.get(kind) == old_index:
+                    pactl(f"move-{stream}", str(s["index"]), name)
+
+    if best.get("mute"):
+        pactl(f"set-{kind}-mute", name, "0")
+        log(f"unmuted {name}")
+    if volume_pct(best) < MIN_VOLUME_PCT:
+        pactl(f"set-{kind}-volume", name, f"{MIN_VOLUME_PCT}%")
+        log(f"raised {name} volume to {MIN_VOLUME_PCT}%")
+
+
+def signature():
+    return {
+        "sinks": sorted(n["name"] for _, _, n in ranked("sink")),
+        "sources": sorted(n["name"] for _, _, n in ranked("source")),
+    }
+
+
+def load_state():
+    try:
+        with open(STATE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def status():
+    info = pactl_json("info")
+    for kind in ("sink", "source"):
+        default = info.get(f"default_{kind}_name")
+        print(f"{kind}s (best first):")
+        for i, (_, cat, n) in enumerate(ranked(kind)):
+            mark = "*" if n["name"] == default else " "
+            pick = "  <- fixaudio pick" if i == 0 else ""
+            mute = " MUTED" if n.get("mute") else ""
+            print(f"  {mark} {cat:<9} {volume_pct(n):>3}%{mute}  {n['name']}{pick}")
+    print(f"\n* = current default; state: {STATE}")
+
+
+def main():
+    if "--status" in sys.argv:
+        status()
+        return
+    sig = signature()
+    if "--force" not in sys.argv and sig == load_state():
+        return
+    log("devices changed" if "--force" not in sys.argv else "forced run")
+    info = pactl_json("info")
+    converge("sink", info.get("default_sink_name"))
+    converge("source", info.get("default_source_name"))
+    with open(STATE, "w") as f:
+        json.dump(sig, f)
+
+
+if __name__ == "__main__":
+    main()

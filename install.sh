@@ -6,7 +6,7 @@
 # then copies scripts into ~/.local/bin, desktop entries into
 # ~/.local/share/applications, and systemd units into
 # ~/.config/systemd/user, makes gcr-ssh-agent the only SSH agent, and enables
-# the fixdisplays service.
+# the fixdisplays and fixaudio services.
 #
 # Everything is COPIED, not symlinked, so the repo can live anywhere and can
 # be moved or deleted after install. To push local edits from the repo,
@@ -16,8 +16,8 @@
 # sources, and up-to-date destination files are all no-ops.
 #
 # Layout:
-#   common/            shared across all machines (fixdisplays, service,
-#                      dash desktop entries, sysctl drop-ins)
+#   common/            shared across all machines (fixdisplays, fixaudio,
+#                      services, dash desktop entries, sysctl drop-ins)
 #   debian/            Debian/Ubuntu-only (provision, update)
 #   fedora/            Fedora-only (provision, update)
 
@@ -177,12 +177,15 @@ main() {
         install_dir "$REPO_DIR/$os/systemd/user" "$UNIT_DST"
     fi
 
-    say "enabling fixdisplays.service"
     systemctl --user daemon-reload
-    systemctl --user enable --now fixdisplays.service
-    # Restart to pick up any script changes we just installed.
-    systemctl --user restart fixdisplays.service
-    ok "service active"
+    local unit
+    for unit in fixdisplays.service fixaudio.service; do
+        say "enabling $unit"
+        systemctl --user enable --now "$unit"
+        # Restart to pick up any script changes we just installed.
+        systemctl --user restart "$unit"
+        ok "$unit active"
+    done
 
     printf '\n%sDone.%s Ensure %s%s%s is on your PATH.\n' \
         "$BOLD" "$RESET" "$DIM" "$BIN_DST" "$RESET"

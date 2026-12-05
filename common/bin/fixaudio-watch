@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+#
+# ─────────────────────────────────────────────────────────────
+# Source: https://github.com/SomeEngineer42/workstation
+#   Path in repo:  common/bin/fixaudio-watch
+#   Installed to:  ~/.local/bin/fixaudio-watch  (a copy, not a symlink)
+#
+# If you're reading this on the machine and want to change it,
+# edit the file in the workstation repo and re-run install.sh.
+# Do not edit the installed copy directly — install.sh will
+# overwrite it on the next run.
+# ─────────────────────────────────────────────────────────────
+"""Run fixaudio when an audio card, sink, or source appears, changes, or goes away.
+
+Headphone jack plug/unplug shows up as a card change (port availability),
+Bluetooth and USB devices as new/removed cards and sinks.
+"""
+
+import os
+import subprocess
+import sys
+
+import gi
+
+gi.require_version("GLib", "2.0")
+from gi.repository import GLib
+
+SCRIPT = os.path.join(os.path.dirname(os.path.realpath(__file__)), "fixaudio")
+# Delays (ms) after an event. The first is a debounce; the later one catches
+# devices (Bluetooth especially) that finish setting up a beat later.
+# fixaudio is a no-op when nothing changed, so extra runs are cheap.
+RUN_DELAYS_MS = (500, 3000)
+# Stream (sink-input/source-output) and client events are constant noise.
+WATCH = (" on card ", " on sink ", " on source ", " on server ")
+
+_pending = []
+
+
+def _run(src_ref):
+    # This source is done after returning False; forget it so
+    # _schedule_all doesn't try to remove it again.
+    if src_ref[0] in _pending:
+        _pending.remove(src_ref[0])
+    try:
+        subprocess.run([SCRIPT], check=False)
+    except Exception as e:
+        print(f"fixaudio-watch: run failed: {e}", flush=True)
+    return False
+
+
+def _schedule_all():
+    global _pending
+    for src in _pending:
+        GLib.source_remove(src)
+    _pending = []
+    for d in RUN_DELAYS_MS:
+        ref = [None]
+        ref[0] = GLib.timeout_add(d, _run, ref)
+        _pending.append(ref[0])
+
+
+def on_line(stream, cond, loop):
+    line = stream.readline()
+    if not line:
+        # pactl exited (PipeWire restarted); let systemd restart us.
+        print("fixaudio-watch: pactl subscribe ended", flush=True)
+        loop.quit()
+        return False
+    if any(w in line for w in WATCH):
+        _schedule_all()
+    return True
+
+
+def main():
+    proc = subprocess.Popen(
+        ["pactl", "subscribe"], stdout=subprocess.PIPE, text=True, bufsize=1
+    )
+    loop = GLib.MainLoop()
+    GLib.io_add_watch(proc.stdout, GLib.IO_IN | GLib.IO_HUP, on_line, loop)
+    print("fixaudio-watch: listening for audio device changes", flush=True)
+    # Converge at startup too (login, or PipeWire restart).
+    _schedule_all()
+    loop.run()
+    proc.terminate()
+    sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

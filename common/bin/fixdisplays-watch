@@ -31,7 +31,11 @@ RUN_DELAYS_MS = (500, 2000, 5000)
 _pending = []
 
 
-def _run():
+def _run(src_ref):
+    # This source is done after returning False; forget it so
+    # _schedule_all doesn't try to remove it again.
+    if src_ref[0] in _pending:
+        _pending.remove(src_ref[0])
     try:
         subprocess.run([SCRIPT], check=False)
     except Exception as e:
@@ -43,7 +47,11 @@ def _schedule_all():
     global _pending
     for src in _pending:
         GLib.source_remove(src)
-    _pending = [GLib.timeout_add(d, _run) for d in RUN_DELAYS_MS]
+    _pending = []
+    for d in RUN_DELAYS_MS:
+        ref = [None]
+        ref[0] = GLib.timeout_add(d, _run, ref)
+        _pending.append(ref[0])
 
 
 def on_signal(_conn, _sender, _obj, _iface, _signal, _params):

@@ -212,6 +212,36 @@ configure_hygiene() {
     fi
 }
 
+# ---------- login screen power ----------
+configure_greeter_power() {
+    say "login screen power"
+
+    # The GDM login screen suspends after ~15 min idle even on AC. After a
+    # desktop crash that left the machine asleep behind a screen that never
+    # lit, and an external keyboard on the monitor's hub can't wake it. On AC
+    # stay awake (displays still blank); on battery keep GNOME's default.
+    #
+    # A drop-in next to the package's own settings rather than an edit to
+    # /etc/gdm3/greeter.dconf-defaults, which ucf would prompt about on every
+    # gdm3 upgrade. gdm.service compiles this directory on each start
+    # (/usr/share/gdm/generate-config); later files win.
+    local dropin=/usr/share/gdm/dconf/95-workstation-power
+    local want
+    want=$'[org/gnome/settings-daemon/plugins/power]\nsleep-inactive-ac-type=\'nothing\'\n'
+    if [[ ! -d /usr/share/gdm/dconf ]]; then
+        warn "GDM not installed; skipping login screen power"
+        return
+    fi
+    if [[ -f "$dropin" ]] && [[ "$(cat "$dropin")" == "${want%$'\n'}" ]]; then
+        ok "login screen stays awake on AC"
+        return
+    fi
+    printf '%s' "$want" | sudo tee "$dropin" >/dev/null
+    # Recompile now so the next login screen picks it up without a gdm restart.
+    sudo /usr/share/gdm/generate-config
+    ok "login screen stays awake on AC (applies from the next login screen)"
+}
+
 main() {
     [[ -r /etc/os-release ]] || { echo "cannot read /etc/os-release" >&2; exit 1; }
     need_sudo
@@ -226,6 +256,7 @@ main() {
     install_chrome
     install_bcompare
     configure_hygiene
+    configure_greeter_power
     printf '\n%sDone.%s Run %supdate%s to install/refresh Zoom, Discord and GlobalProtect.\n' \
         "$BOLD" "$RESET" "$BOLD" "$RESET"
 }

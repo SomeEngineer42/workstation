@@ -23,7 +23,8 @@ common/                shared across all machines
 
 debian/                apt-based hosts
   provision.sh         backports kernel, CLI tooling, Docker CE, VS Code,
-                       Claude Desktop, Chrome, Beyond Compare, apt/journal caps
+                       Claude Desktop, Chrome, Beyond Compare, apt/journal caps,
+                       login screen stays awake on AC
   bin/update           apt upgrade + local .deb + GlobalProtect + Zoom + Discord
 
 fedora/                dnf-based hosts

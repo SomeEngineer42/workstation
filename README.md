@@ -101,7 +101,15 @@ to GCR's. Don't start `ssh-agent` or `gnome-keyring-daemon` by hand.
 - Idempotent. First application of a target uses Mutter's `TEMPORARY` method
   (no prompt). Repeating the same target within `CONFIRM_WINDOW_SEC` uses
   `PERSISTENT` (Mutter prompts to confirm and writes it into
-  `~/.config/monitors.xml`) — the escape hatch for flapping configs.
+  `~/.config/monitors.xml`) — the escape hatch for flapping configs. It
+  prompts at most once per target per window: an unanswered prompt reverts
+  after 20 s, and re-prompting on each revert looped every 21 s all night.
+- Does nothing while the screen is locked or the displays are powered off.
+  Monitors drop and renegotiate in standby; `fixdisplays-watch` converges once
+  on unlock. Lock the screen and leave jobs running overnight.
+- Circuit breaker: more than `MAX_APPLIES` applies in `APPLY_WINDOW_SEC`
+  (6 in 10 min) stops applying and logs `circuit breaker open`.
+  `fixdisplays --force` overrides the lock check and the breaker.
 
 State: `~/.cache/fixdisplays/history.json` (auto-trimmed).
 
@@ -142,6 +150,8 @@ journalctl --user -u fixdisplays -f    # live log
 
 - `CONFIRM_WINDOW_SEC` in `common/bin/fixdisplays` — 0 disables the fallback
   prompt entirely.
+- `MAX_APPLIES` / `APPLY_WINDOW_SEC` in `common/bin/fixdisplays` — circuit
+  breaker limits.
 - `RUN_DELAYS_MS` in `common/bin/fixdisplays-watch` — when to reapply after a
   hotplug event.
 

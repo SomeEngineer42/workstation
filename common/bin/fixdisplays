@@ -17,6 +17,20 @@ Rules:
     its highest (width*height, refresh) mode, side by side left-to-right by
     connector name. First external is primary.
   - No external -> enable the builtin at its best mode.
+
+Safety:
+  - While the screen is locked or the displays are powered off, do nothing.
+    Monitors drop and renegotiate in standby; that is expected, and
+    fixdisplays-watch converges once on unlock instead.
+  - The PERSISTENT confirmation prompt is shown at most once per target per
+    CONFIRM_WINDOW_SEC. Unanswered, Mutter reverts it after 20 s; prompting
+    again on every revert is a self-sustaining loop.
+  - More than MAX_APPLIES applies within APPLY_WINDOW_SEC means something is
+    fighting us; stop and log instead of reconfiguring forever.
+
+Usage:
+  fixdisplays           converge (respects the safety rules above)
+  fixdisplays --force   apply even if locked or the circuit breaker is open
 """
 
 import json
@@ -37,9 +51,19 @@ METHOD_PERSISTENT = 2
 
 # Same-target reapplies within this window trigger the confirmation prompt
 # (PERSISTENT) so the user can lock in a config that's been flapping. Fresh
-# targets always apply silently (TEMPORARY).
+# targets always apply silently (TEMPORARY). Each target is prompted for at
+# most once per window. 0 disables the prompt entirely.
 CONFIRM_WINDOW_SEC = 3600
+# Circuit breaker: refuse to apply more than MAX_APPLIES times in this window.
+MAX_APPLIES = 6
+APPLY_WINDOW_SEC = 600
 HISTORY_PATH = os.path.expanduser("~/.cache/fixdisplays/history.json")
+
+POWER_SAVE_ON = 0
+
+
+def log(msg):
+    print(f"fixdisplays: {msg}", file=sys.stderr)
 
 
 def proxy():
@@ -47,6 +71,28 @@ def proxy():
     return Gio.DBusProxy.new_sync(
         bus, Gio.DBusProxyFlags.NONE, None, NAME, PATH, IFACE, None
     )
+
+
+def screen_unavailable(p):
+    """Return a reason string if the screen is locked or powered off, else None.
+
+    Errors count as available: if we can't tell, behave as before.
+    """
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        active = bus.call_sync(
+            "org.gnome.ScreenSaver", "/org/gnome/ScreenSaver",
+            "org.gnome.ScreenSaver", "GetActive", None,
+            GLib.VariantType.new("(b)"), Gio.DBusCallFlags.NONE, 2000, None,
+        ).unpack()[0]
+        if active:
+            return "screen is locked"
+    except GLib.Error:
+        pass
+    mode = p.get_cached_property("PowerSaveMode")
+    if mode is not None and mode.unpack() != POWER_SAVE_ON:
+        return "displays are powered off"
+    return None
 
 
 def get_current_state(p):
@@ -132,11 +178,20 @@ def target_key(logicals):
 
 
 def load_history():
+    """{"applied": {key: ts}, "prompted": {key: ts}, "recent": [ts, ...]}"""
     try:
         with open(HISTORY_PATH) as f:
-            return json.load(f)
+            raw = json.load(f)
     except (OSError, ValueError):
-        return {}
+        raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    if "applied" not in raw:
+        # v1 format was a flat {key: ts} of applies.
+        raw = {"applied": {k: t for k, t in raw.items() if isinstance(t, int)}}
+    raw.setdefault("prompted", {})
+    raw.setdefault("recent", [])
+    return raw
 
 
 def save_history(hist):
@@ -147,12 +202,29 @@ def save_history(hist):
     os.replace(tmp, HISTORY_PATH)
 
 
+def within(ts, now, window):
+    return ts is not None and (now - ts) <= window
+
+
 def choose_method(key, now, hist):
-    """PERSISTENT if we applied this same target within the window, else TEMPORARY."""
-    last = hist.get(key)
-    if last is not None and (now - last) <= CONFIRM_WINDOW_SEC:
-        return METHOD_PERSISTENT, "persistent (repeat within window)"
-    return METHOD_TEMPORARY, "temporary (first apply)"
+    """PERSISTENT the first time a target repeats within the window, else TEMPORARY.
+
+    Never prompt for the same target twice in a window: an unanswered prompt
+    reverts, and prompting again on that revert loops forever.
+    """
+    if not within(hist["applied"].get(key), now, CONFIRM_WINDOW_SEC):
+        return METHOD_TEMPORARY, "temporary (first apply)"
+    if within(hist["prompted"].get(key), now, CONFIRM_WINDOW_SEC):
+        return METHOD_TEMPORARY, "temporary (already prompted this window)"
+    return METHOD_PERSISTENT, "persistent (repeat within window, prompting once)"
+
+
+def trim_history(hist, now):
+    keep = max(CONFIRM_WINDOW_SEC, APPLY_WINDOW_SEC)
+    for k in ("applied", "prompted"):
+        hist[k] = {key: t for key, t in hist[k].items() if within(t, now, keep)}
+    hist["recent"] = [t for t in hist["recent"] if within(t, now, APPLY_WINDOW_SEC)]
+    return hist
 
 
 def current_mode_ids(monitors):
@@ -202,47 +274,63 @@ def matches_current(logicals, current_logical, cur_modes):
 
 
 def main():
+    force = "--force" in sys.argv
     p = proxy()
+
+    reason = screen_unavailable(p)
+    if reason and not force:
+        log(f"skipped: {reason}; will converge on unlock")
+        return 0
 
     for attempt in range(3):
         serial, monitors, current_logical, _ = get_current_state(p)
         logicals, log_lines = build_plan(monitors)
         if not logicals:
-            print("fixdisplays: no monitors detected", file=sys.stderr)
+            log("no monitors detected")
             return 1
-
-        for line in log_lines:
-            print(f"fixdisplays: {line}", file=sys.stderr)
 
         cur_modes = current_mode_ids(monitors)
         if matches_current(logicals, current_logical, cur_modes):
-            print("fixdisplays: already applied", file=sys.stderr)
+            log("already applied")
             return 0
 
-        hist = load_history()
-        key = target_key(logicals)
+        for line in log_lines:
+            log(line)
+
         now = int(time.time())
+        hist = trim_history(load_history(), now)
+        if len(hist["recent"]) >= MAX_APPLIES and not force:
+            log(f"circuit breaker open: {len(hist['recent'])} applies in the last "
+                f"{APPLY_WINDOW_SEC}s; not applying (run with --force to override)")
+            return 4
+
+        key = target_key(logicals)
         method, method_desc = choose_method(key, now, hist)
-        print(f"fixdisplays: applying {method_desc}", file=sys.stderr)
+        if method == METHOD_PERSISTENT and reason:
+            # Forced while locked: nobody can answer the prompt.
+            method, method_desc = METHOD_TEMPORARY, "temporary (forced while locked)"
+        log(f"applying {method_desc}")
 
         try:
             apply(p, serial, logicals, method)
-            hist[key] = now
-            # Trim entries older than the window to keep the file small.
-            hist = {k: t for k, t in hist.items() if (now - t) <= CONFIRM_WINDOW_SEC}
-            save_history(hist)
-            return 0
         except GLib.Error as e:
             msg = str(e)
             # Serial races when a hotplug fires during our call; retry.
             if "serial" in msg.lower() or "AccessDenied" in msg:
-                print(f"fixdisplays: retry ({msg})", file=sys.stderr)
+                log(f"retry ({msg})")
                 time.sleep(0.5)
                 continue
-            print(f"fixdisplays: apply failed: {msg}", file=sys.stderr)
+            log(f"apply failed: {msg}")
             return 2
 
-    print("fixdisplays: gave up after retries", file=sys.stderr)
+        hist["applied"][key] = now
+        if method == METHOD_PERSISTENT:
+            hist["prompted"][key] = now
+        hist["recent"].append(now)
+        save_history(hist)
+        return 0
+
+    log("gave up after retries")
     return 3
 
 

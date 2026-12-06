@@ -10,7 +10,11 @@
 # Do not edit the installed copy directly — install.sh will
 # overwrite it on the next run.
 # ─────────────────────────────────────────────────────────────
-"""Listen for Mutter MonitorsChanged and run fixdisplays with a short debounce."""
+"""Run fixdisplays with a short debounce on Mutter MonitorsChanged and on unlock.
+
+fixdisplays does nothing while the screen is locked or powered off (monitors
+drop and renegotiate in standby), so converge once when the screen unlocks.
+"""
 
 import os
 import subprocess
@@ -58,6 +62,13 @@ def on_signal(_conn, _sender, _obj, _iface, _signal, _params):
     _schedule_all()
 
 
+def on_lock_changed(_conn, _sender, _obj, _iface, _signal, params):
+    (active,) = params.unpack()
+    if not active:
+        print("fixdisplays-watch: unlocked, converging", flush=True)
+        _schedule_all()
+
+
 def main():
     bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
     bus.signal_subscribe(
@@ -69,7 +80,16 @@ def main():
         Gio.DBusSignalFlags.NONE,
         on_signal,
     )
-    print("fixdisplays-watch: listening for MonitorsChanged", flush=True)
+    bus.signal_subscribe(
+        "org.gnome.ScreenSaver",
+        "org.gnome.ScreenSaver",
+        "ActiveChanged",
+        "/org/gnome/ScreenSaver",
+        None,
+        Gio.DBusSignalFlags.NONE,
+        on_lock_changed,
+    )
+    print("fixdisplays-watch: listening for MonitorsChanged and unlock", flush=True)
     # Also converge at startup in case the session began in a bad state.
     _schedule_all()
     GLib.MainLoop().run()

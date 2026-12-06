@@ -13,6 +13,8 @@ common/                shared across all machines
     fixaudio           best audio output/input via pactl (one-shot)
     fixaudio-watch     runs fixaudio on PipeWire card/sink/source changes
     ssh-agent-check    makes gcr-ssh-agent the only SSH agent (--fix)
+  bash_functions/
+    ongoing.sh         `ongoing`: update and open the repos in an Obsidian note
   systemd/user/
     fixdisplays.service
     fixaudio.service
@@ -33,7 +35,9 @@ fedora/                dnf-based hosts
 
 install.sh             OS-aware: runs provision.sh, installs and applies
                        sysctl drop-ins into /etc/sysctl.d, then copies scripts
-                       into ~/.local/bin, desktop entries into
+                       into ~/.local/bin, shell functions into
+                       ~/.bash_functions (adds a loader to ~/.bashrc if
+                       none exists), desktop entries into
                        ~/.local/share/applications, and units into
                        ~/.config/systemd/user. Idempotently pins the
                        kill-chat-apps entry to the GNOME dash.
@@ -92,6 +96,31 @@ desktop keep the agent GNOME Shell had at login, even when restarted, which
 shows up as `Permission denied (publickey)` inside devcontainers. Until the
 next login, `--fix` stops the empty OpenSSH agent and links its socket path
 to GCR's. Don't start `ssh-agent` or `gnome-keyring-daemon` by hand.
+
+## What `ongoing` does
+
+Reads a list of repos from an Obsidian note (one `org/repo` path per line,
+bullets and trailing notes allowed, ~~struck-through~~ lines skipped), then:
+
+- Updates every repo in parallel: if there's no uncommitted work, it checks out
+  the default branch and runs `git pull --ff-only` (gives up after
+  `ONGOING_PULL_TIMEOUT`, default 60s). Repos with local changes are left alone.
+- Opens each one in a new Cursor or VS Code window, **in list order**. On a cold
+  start it waits for the editor to be ready before opening the next window.
+- Shows live progress for each repo, then a summary.
+
+You pick Cursor or VS Code when both are installed. When only one is, it's used
+without asking.
+
+```sh
+ongoing          # update and open everything
+ongoing edit     # open the list in Obsidian
+ongoing --help   # settings
+```
+
+Paths in the note are relative to `ONGOING_ROOT` (default `~/dev`). Set it in
+`~/.bash_aliases` if your checkouts live elsewhere. `ONGOING_FILE` points at
+the note (default `~/Documents/Obsidian Vault/Ongoing projects.md`).
 
 ## What `fixdisplays` does
 

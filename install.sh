@@ -3,7 +3,8 @@
 #
 # Runs the OS-specific provision.sh (installs Docker, VS Code, prerequisites),
 # installs and applies sysctl drop-ins into /etc/sysctl.d,
-# then copies scripts into ~/.local/bin, desktop entries into
+# then copies scripts into ~/.local/bin, shell functions into
+# ~/.bash_functions (sourced from ~/.bashrc), desktop entries into
 # ~/.local/share/applications, and systemd units into
 # ~/.config/systemd/user, makes gcr-ssh-agent the only SSH agent, and enables
 # the fixdisplays and fixaudio services.
@@ -17,7 +18,8 @@
 #
 # Layout:
 #   common/            shared across all machines (fixdisplays, fixaudio,
-#                      services, dash desktop entries, sysctl drop-ins)
+#                      shell functions, services, dash desktop entries,
+#                      sysctl drop-ins)
 #   debian/            Debian/Ubuntu-only (provision, update)
 #   fedora/            Fedora-only (provision, update)
 
@@ -27,6 +29,7 @@ REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN_DST="$HOME/.local/bin"
 UNIT_DST="$HOME/.config/systemd/user"
 APPS_DST="$HOME/.local/share/applications"
+FUNCS_DST="$HOME/.bash_functions"
 
 BOLD=$'\e[1m'; DIM=$'\e[2m'; GREEN=$'\e[32m'; YELLOW=$'\e[33m'; RED=$'\e[31m'; RESET=$'\e[0m'
 say()  { printf '%s==>%s %s\n' "$BOLD" "$RESET" "$1"; }
@@ -113,6 +116,25 @@ install_sysctl() {
     shopt -u nullglob
 }
 
+ensure_bash_functions_loaded() {
+    # Interactive bash sources every ~/.bash_functions/*.sh. Appends a loader
+    # to ~/.bashrc unless ~/.bashrc or ~/.bash_aliases already has one.
+    local rc="$HOME/.bashrc" f
+    for f in "$rc" "$HOME/.bash_aliases"; do
+        if [[ -f "$f" ]] && grep -q '\.bash_functions/' "$f"; then
+            ok "bash functions loader (already in $f)"
+            return
+        fi
+    done
+    cat >> "$rc" <<'EOF'
+
+# Shell functions installed by workstation/install.sh
+for f in ~/.bash_functions/*.sh; do [ -r "$f" ] && . "$f"; done
+unset f
+EOF
+    ok "added bash functions loader to $rc"
+}
+
 provision() {
     local os="$1"
     local script="$REPO_DIR/$os/provision.sh"
@@ -161,6 +183,10 @@ main() {
 
     say "installing $os scripts into $BIN_DST"
     install_dir "$REPO_DIR/$os/bin" "$BIN_DST"
+
+    say "installing common shell functions into $FUNCS_DST"
+    install_dir "$REPO_DIR/common/bash_functions" "$FUNCS_DST"
+    ensure_bash_functions_loaded
 
     say "making gcr-ssh-agent the only SSH agent"
     "$BIN_DST/ssh-agent-check" --fix || warn "ssh agent setup incomplete; see above"

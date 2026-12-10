@@ -27,6 +27,15 @@ debian/                apt-based hosts
   provision.sh         backports kernel, CLI tooling, Docker CE, VS Code,
                        Claude Desktop, Chrome, Beyond Compare, apt/journal caps,
                        login screen stays awake on AC
+  bootstrap.sh         installs Debian from a live USB: LUKS root, optional
+                       encrypted data disks, GNOME; first login runs install.sh
+  firstrun.sh          first-login terminal: install.sh, then update
+  survey.sh            read-only hardware report: disks, health, stable names
+  live/build.sh        builds the workstation live USB image (live-build)
+  live/workstation-live  what the stick runs at boot: network, Claude, install
+  live/write-usb.sh    writes the image to a USB stick
+  live/test-vm.sh      boots the image, or the installed system, in QEMU
+  live/test-install.sh unattended end-to-end install test in QEMU (~10 min)
   bin/update           apt upgrade + local .deb + GlobalProtect + Zoom + Discord
 
 fedora/                dnf-based hosts
@@ -42,6 +51,73 @@ install.sh             OS-aware: runs provision.sh, installs and applies
                        ~/.config/systemd/user. Idempotently pins the
                        kill-chat-apps entry to the GNOME dash.
 ```
+
+## New machine from the workstation USB stick
+
+A bootable stick that starts Claude Code on the machine you are installing.
+Claude looks at the hardware, agrees a disk layout with you, and saves a
+plan; `debian/bootstrap.sh` then formats the disks and installs Debian.
+
+Build the image once (and again whenever you want a fresher stick), on any
+Debian machine with this repo:
+
+```sh
+sudo debian/live/build.sh                # -> build/workstation-live.iso
+debian/live/test-vm.sh                   # optional: try it in QEMU first
+sudo debian/live/write-usb.sh /dev/sdX   # erases the stick
+```
+
+After changing `bootstrap.sh`, `debian/live/test-install.sh` runs a real
+install in a virtual machine with three blank disks, with nobody at the
+keyboard, and `debian/live/test-vm.sh --installed` boots the result. It
+tests your working tree, so no image rebuild is needed.
+
+On the new machine:
+
+1. Boot the stick in UEFI mode. It starts by itself and opens one terminal
+   about a minute later. On Wi-Fi only, it offers `nmtui` to connect. It
+   then pulls this repo and updates Claude Code.
+2. Claude starts. Press Enter twice (colour theme, sign-in method); the
+   sign-in page opens in Firefox next to the terminal. Then accept the
+   folder trust prompt.
+3. Claude surveys the disks, asks what the machine is for and its hostname,
+   recommends a layout, and dry-runs the plan. Say yes, then type `/exit`.
+4. Type ERASE, a disk passphrase and your password. The install then runs by
+   itself for 10 to 30 minutes and offers to reboot.
+5. After the reboot, enter the passphrase and log in. A terminal runs
+   `debian/firstrun.sh` (`install.sh`, then `update`). GNOME opens in its
+   overview, so click the terminal (or press Esc) before typing your sudo
+   password.
+
+Passwords are asked for by the script after Claude has exited and are never
+written to disk. Nothing secret is stored on the stick: no login token, no
+Wi-Fi key. Your SSH public keys are authorized for its live user (password
+logins are off), so you can also run `/new-machine` from another machine in
+this repo and give it the stick's IP address.
+
+If Claude is unavailable, the menu after it exits has `[e]` to write the plan
+by hand and `[i]` to install from it. Without the stick, any Debian live
+image works: copy the repo over and run the script yourself.
+
+```sh
+sudo debian/survey.sh                    # disks, health, stable names
+sudo debian/bootstrap.sh --dry-run --disk /dev/disk/by-id/nvme-... \
+    --hostname box --user me --timezone America/New_York \
+    --data /dev/disk/by-id/ata-...:/data
+```
+
+What `bootstrap.sh` installs:
+
+- OS disk: EFI 1G, /boot 2G, then LUKS2 holding ext4 `/` with a swapfile
+  (`--swap`, default 8G). GRUB is installed with shim, so Secure Boot works.
+- Each `--data DISK:/mount` is one LUKS2 + ext4 partition, unlocked at boot
+  by a key file on the encrypted root. The disk passphrase also opens it.
+  They are `nofail`: with one missing, the system still boots without it.
+- GNOME, firmware, NetworkManager and OpenSSH. This repo is copied to
+  `~/dev/github.com/<org>/<repo>` with an autostart entry for
+  `debian/firstrun.sh`.
+- UEFI only. RAID, LVM, btrfs and ZFS are not supported; set those disks up
+  after install.
 
 ## Install
 

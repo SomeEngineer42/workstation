@@ -1,0 +1,132 @@
+---
+name: new-machine
+description: Install Debian on a new machine booted from a live USB. Surveys its disks, asks what the machine is for, recommends a disk layout, dry-runs debian/bootstrap.sh and hands the install over to the user. Works on the workstation live USB itself, or over SSH to any Debian live system. Use when the user says "new machine", "set up a new box", "set up this machine", "install Debian on <host>", or "bootstrap from the live USB".
+---
+
+# New machine from a live USB
+
+`debian/bootstrap.sh` does the install. Your job is to choose its settings
+with the user, above all which disks get erased and what goes where, and to
+ask as little as you can. You never type or see the disk passphrase or the
+user's password: the script asks the user for those.
+
+First work out where you are:
+
+- **On the stick**: `/etc/workstation/defaults` exists. You are running on
+  the workstation live USB, on the machine being installed. Follow the steps
+  below as written.
+- **Remote**: otherwise you are on an existing machine and the new one is a
+  Debian live system on the network. Read "Remote mode" at the end first.
+
+## 1. Survey (read only)
+
+Run exactly this, which needs no permission prompt on the stick:
+
+```bash
+sudo /opt/workstation/debian/survey.sh
+```
+
+It prints firmware mode, CPU, RAM, every disk with its bus, size, whether it
+spins, what is on it now, its stable `/dev/disk/by-id` name, SMART health,
+and the defaults baked into the stick (user, full name, timezone). If it
+says legacy BIOS, stop: the user must reboot and pick the stick's UEFI entry.
+
+## 2. Agree the layout
+
+Tell the user in a few lines what you found: the disks in plain words, and
+anything already on them that looks like data or another OS. Then ask, in
+one go, only what you can't infer:
+
+- what the machine is for (dev workstation, Docker or VM host, media or
+  datasets, builds), if the hardware doesn't make it obvious;
+- whether anything on the disks must be kept (only if they aren't blank);
+- the hostname.
+
+Use the stick's defaults for user, full name and timezone without asking;
+show them in the plan so the user can object.
+
+Then recommend one layout with a reason per disk:
+
+- OS on the fastest disk (NVMe over SATA SSD over spinning). It always gets
+  EFI, /boot and an encrypted root with a swapfile.
+- A second fast disk suits `/home` (survives reinstalling the OS disk) or
+  `/var/lib/docker` (image and build churn).
+- Spinning disks suit bulk storage at `/data`.
+- Swap: 8G normally, about RAM size for big builds. No hibernation.
+- A disk with a failing health check, or one the user wants to keep, is
+  left out. Leaving a disk unused is fine.
+
+The script supports one ext4-on-LUKS filesystem per extra disk. If the user
+wants RAID, LVM across disks, btrfs or ZFS, say plainly that it doesn't do
+that: install on the OS disk alone and set those disks up after first boot.
+
+## 3. Save the plan and dry-run it
+
+Write `/run/workstation/plan`, one `key=value` per line. Always use the
+`/dev/disk/by-id/...` names from the survey, never `/dev/sdX`.
+
+```
+disk=/dev/disk/by-id/nvme-...
+hostname=box
+user=matt
+fullname=Matt Example
+timezone=America/New_York
+swap=8G
+data=/dev/disk/by-id/ata-...:/home
+data=/dev/disk/by-id/ata-...:/data
+```
+
+Then check it, again with exactly this command:
+
+```bash
+sudo /opt/workstation/debian/bootstrap.sh --dry-run --plan /run/workstation/plan
+```
+
+Fix whatever it rejects. Show the user the ERASE lines it prints and get a
+clear yes. If they change their mind, rewrite the plan and dry-run again.
+
+## 4. Hand over
+
+Tell the user: "The plan is saved. Type /exit and the install starts. You
+will be asked to type ERASE, then a disk passphrase and your password; after
+that it runs by itself for 10 to 30 minutes and offers to reboot." Then stop.
+Do not run bootstrap.sh without `--dry-run` yourself and never pass `--yes`.
+
+If you were started after a failed install, read the end of
+`/var/log/bootstrap-apt.log` and `/var/log/bootstrap-debootstrap.log`,
+explain the cause, and go back to step 3.
+
+## After the reboot
+
+The user types the disk passphrase and logs in. A terminal opens and runs
+`debian/firstrun.sh` (install.sh, then `update`), which asks for their sudo
+password. OpenSSH is on, so an existing machine can reach the new one as
+`<user>@<hostname>` for anything else, such as disks that were left out.
+
+## Remote mode
+
+For a stock Debian live image, or to drive the workstation stick from
+another machine. Ask for the new machine's IP (the stick shows it at boot).
+
+- Workstation stick: your SSH keys are already authorized. Use
+  `ssh user@<ip>` and the same `/opt/workstation/...` commands as above.
+- Stock Debian live: the user first runs, on its console,
+  `sudo apt update && sudo apt install -y openssh-server && ip -br a`
+  (live user `user`, password `live`), then `ssh-copy-id user@<ip>` here.
+  Copy this repo over and use `~/workstation` in place of `/opt/workstation`:
+
+  ```bash
+  tar -C "$(git rev-parse --show-toplevel)" -c . | ssh user@<ip> 'rm -rf ~/workstation && mkdir ~/workstation && tar -x -C ~/workstation'
+  ```
+
+Run the survey and the dry run through `ssh user@<ip> sudo ...`. Save the
+plan on the new machine at `/tmp/plan`. For the real install, start this in
+the user's terminal so they can answer its prompts, and tell them to switch
+to it:
+
+```bash
+ssh -t user@<ip> sudo <repo>/debian/bootstrap.sh --plan /tmp/plan
+```
+
+Suggest this machine's timezone (`timedatectl show -p Timezone --value`) and
+ask for the user name and full name, since a stock image has no defaults.

@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# What the workstation live USB runs at boot (see debian/live/build.sh).
+#
+# Gets the machine online, refreshes this repo, and starts Claude Code on the
+# /new-machine skill. Claude surveys the hardware, agrees a disk layout with
+# you and saves an install plan. When you leave Claude, this script hands the
+# plan to debian/bootstrap.sh, which asks you to type ERASE, the disk
+# passphrase and your password, then installs unattended and reboots.
+#
+# Passwords are asked for here, after Claude has exited, and never written
+# to disk: the live user has passwordless sudo, so a file Claude's session
+# could read would not be private.
+
+set -uo pipefail
+
+REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)"
+PLAN_DIR=/run/workstation
+PLAN="$PLAN_DIR/plan"
+
+BOLD=$'\e[1m'; DIM=$'\e[2m'; GREEN=$'\e[32m'; YELLOW=$'\e[33m'; RED=$'\e[31m'; RESET=$'\e[0m'
+say()  { printf '%s==>%s %s\n' "$BOLD" "$RESET" "$1"; }
+ok()   { printf '%s ok%s   %s\n' "$GREEN" "$RESET" "$1"; }
+warn() { printf '%s warn%s %s\n' "$YELLOW" "$RESET" "$1"; }
+
+online() { curl -s -m 5 -o /dev/null https://claude.ai; }
+
+addresses() { ip -4 -br addr show scope global 2>/dev/null | awk '{print $3}' | cut -d/ -f1 | paste -sd' '; }
+
+wait_online() {
+    say "network"
+    local i reply
+    while :; do
+        for i in {1..10}; do
+            if online; then ok "online ($(addresses))"; return 0; fi
+            sleep 2
+        done
+        warn "no internet connection"
+        printf '  [w] set up Wi-Fi   [r] retry   [s] shell: '
+        read -r reply
+        case "$reply" in
+            w|W|"") nmtui connect ;;
+            s|S)    return 1 ;;
+        esac
+    done
+}
+
+refresh() {
+    # Best effort: the stick may be months old. Both fall back to what's on it.
+    say "updating $REPO"
+    if [[ -e /etc/workstation/no-pull ]]; then
+        warn "this stick was built from uncommitted changes; not pulling"
+    elif sudo timeout 60 git -C "$REPO" pull --ff-only -q 2>/dev/null; then
+        ok "at $(git -C "$REPO" log -1 --format='%h %s' 2>/dev/null)"
+    else
+        warn "could not pull; using the copy on this stick"
+    fi
+
+    say "updating Claude Code"
+    local only=(-o Dir::Etc::sourcelist=sources.list.d/claude-code.list
+                -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0)
+    if sudo timeout 120 apt-get update -qq "${only[@]}" 2>/dev/null \
+        && sudo timeout 300 apt-get install -y -qq --only-upgrade claude-code >/dev/null 2>&1; then
+        ok "$(claude --version 2>/dev/null)"
+    else
+        warn "could not update; using $(claude --version 2>/dev/null)"
+    fi
+}
+
+edit_plan() {
+    # Write the plan by hand, for when Claude is unavailable.
+    if [[ ! -s "$PLAN" ]]; then
+        {
+            echo "# Install plan for debian/bootstrap.sh. Lines starting with # are ignored."
+            echo "# Disks (from: sudo $REPO/debian/survey.sh):"
+            sudo "$REPO/debian/survey.sh" 2>/dev/null \
+                | sed -n '/^## stable names/,/^$/p' | sed '1d;/^$/d;s/^/#   /'
+            echo "disk="
+            echo "hostname="
+            cat /etc/workstation/defaults 2>/dev/null
+            echo "swap=8G"
+            echo "#data=/dev/disk/by-id/...:/data"
+        } >"$PLAN"
+    fi
+    nano "$PLAN"
+}
+
+run_claude() {
+    # True when this Claude session saved or changed the plan.
+    touch "$PLAN_DIR/.started"
+    (cd "$REPO" && claude "$1")
+    [[ -s "$PLAN" && "$PLAN" -nt "$PLAN_DIR/.started" ]]
+}
+
+run_install() {
+    say "installing from the plan Claude saved"
+    sudo "$REPO/debian/bootstrap.sh" --plan "$PLAN"
+}
+
+reboot_now() {
+    echo
+    read -rp "Remove the USB stick, then press Enter to reboot. " _
+    sudo systemctl reboot
+    sleep 60
+}
+
+menu() {
+    local reply
+    while :; do
+        echo
+        [[ -s "$PLAN" ]] && printf '  [i] run the install from the saved plan\n'
+        printf '  [c] start Claude again\n  [e] write or edit the plan by hand\n'
+        printf '  [s] shell (type exit to come back)\n'
+        printf '  [r] reboot\n  [p] power off\n> '
+        read -r reply
+        case "$reply" in
+            i|I) [[ -s "$PLAN" ]] && run_install && reboot_now ;;
+            c|C) return 0 ;;
+            e|E) edit_plan ;;
+            s|S) bash -l ;;
+            r|R) sudo systemctl reboot; sleep 60 ;;
+            p|P) sudo systemctl poweroff; sleep 60 ;;
+        esac
+    done
+}
+
+main() {
+    clear
+    printf '%sWorkstation installer%s  %s%s%s\n\n' "$BOLD" "$RESET" "$DIM" \
+        "built $(cat /etc/workstation/built 2>/dev/null || echo '?')" "$RESET"
+
+    if [[ ! -d /sys/firmware/efi ]]; then
+        warn "booted in legacy BIOS mode; the installer needs UEFI."
+        echo "  Reboot, pick the UEFI entry for this stick in the boot menu."
+        menu
+    fi
+
+    sudo install -d -o "$(id -un)" -m 0700 "$PLAN_DIR"
+    if wait_online; then refresh; else bash -l; fi
+
+    local first="Set up this new machine: use the new-machine skill."
+    local prompt="$first"
+    while :; do
+        echo
+        say "starting Claude (sign in when asked; type /exit when the plan is saved)"
+        if run_claude "$prompt"; then
+            if run_install; then reboot_now; fi
+            warn "the install did not finish"
+            prompt="The install just failed or was cancelled. Look at the end of /var/log/bootstrap-*.log if they exist, tell me what went wrong, and help me fix the plan with the new-machine skill."
+        else
+            warn "Claude exited without saving a new install plan"
+            prompt="$first"
+        fi
+        menu
+    done
+}
+
+main "$@"

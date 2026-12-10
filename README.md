@@ -28,9 +28,9 @@ Fedora hosts running GNOME, and Macs.
 `install.sh` on a Mac runs `macos/provision.sh`:
 
 - Homebrew (added to `~/.zprofile`), then everything in `macos/Brewfile`:
-  git, gh, jq, ripgrep, pyenv, colima + the docker CLI, Claude Desktop,
-  Claude Code, VS Code, Chrome, Firefox, Slack, Zoom, Discord,
-  Beyond Compare, Unity Hub. To add an app everywhere, add it to the
+  git, gh, jq, ripgrep, pyenv, openconnect, colima + the docker CLI,
+  Claude Desktop, Claude Code, VS Code, Chrome, Firefox, Slack, Zoom,
+  Discord, Beyond Compare, Unity Hub. To add an app everywhere, add it to the
   Brewfile and re-run `install.sh`.
 - Apps already in `/Applications` (dragged in, or pushed by Jamf) are
   adopted by Homebrew instead of failing, so `update` keeps them current.

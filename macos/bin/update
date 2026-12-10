@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+#
+# ─────────────────────────────────────────────────────────────
+# Source: https://github.com/SomeEngineer42/workstation
+#   Path in repo:  macos/bin/update
+#   Installed to:  ~/.local/bin/update  (a copy, not a symlink)
+#
+# If you're reading this on the machine and want to change it,
+# edit the file in the workstation repo and re-run install.sh.
+# Do not edit the installed copy directly — install.sh will
+# overwrite it on the next run.
+# ─────────────────────────────────────────────────────────────
+
+# Brings a Mac up to date:
+#   • Homebrew formulae and casks, including self-updating apps (--greedy)
+#   • App Store apps (mas)
+#   • Apple updates that need no restart (Safari, Command Line Tools)
+#   • Lists the macOS updates that need a restart; install those yourself
+#     from System Settings, since Apple Silicon wants your password there
+#
+#   update            all of the above
+#   update --macos    also install restart-requiring updates for the current
+#                     macOS version (not a new major version) and restart
+
+set -o pipefail
+
+readonly CYAN=$'\e[36m' GREEN=$'\e[32m' YELLOW=$'\e[33m' RED=$'\e[31m' RESET=$'\e[0m'
+header()  { printf '%s## %s ##%s\n' "$CYAN" "$1" "$RESET"; }
+success() { printf '%s✓ %s%s\n' "$GREEN" "$1" "$RESET"; }
+note()    { printf '%s! %s%s\n' "$YELLOW" "$1" "$RESET"; }
+error()   { printf '%s✗ %s%s\n' "$RED" "$1" "$RESET"; }
+
+install_macos=0
+case "${1:-}" in
+    --macos) install_macos=1 ;;
+    -h|--help) sed -n '/^# Brings/,/^$/s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    "") ;;
+    *) error "unknown argument: $1 (try --help)"; exit 2 ;;
+esac
+
+if ! command -v brew >/dev/null; then
+    for p in /opt/homebrew/bin/brew /usr/local/bin/brew; do
+        [[ -x $p ]] && eval "$("$p" shellenv)" && break
+    done
+fi
+
+failed=0
+
+header "Homebrew"
+if command -v brew >/dev/null; then
+    brew update || { error "brew update failed"; failed=1; }
+    # --greedy also upgrades casks that update themselves (Chrome, Slack, ...)
+    # so their brew records never drift from what is actually installed.
+    if brew upgrade --greedy; then
+        success "Homebrew packages up to date"
+    else
+        error "brew upgrade had failures (see above)"; failed=1
+    fi
+    brew cleanup --prune=30 -q
+    brew doctor >/dev/null 2>&1 || note "brew doctor has warnings; run it to see them"
+else
+    error "Homebrew not installed; run install.sh"; failed=1
+fi
+
+# Homebrew clears sudo's cached password whenever a brew command first needs
+# root (its own security choice), so only ask now, after brew: if a cask
+# upgrade just asked, this reuses that. Then keep it fresh, since Apple
+# updates can outlast sudo's 5 minutes.
+sudo -v || { error "sudo is required"; exit 1; }
+( while kill -0 "$$" 2>/dev/null; do sudo -n -v 2>/dev/null; sleep 50; done ) &
+
+header "App Store"
+if command -v mas >/dev/null; then
+    if mas upgrade; then
+        success "App Store apps up to date"
+    else
+        note "mas upgrade failed; sign in to the App Store app, or update from there"
+    fi
+else
+    note "mas not installed; skipping App Store"
+fi
+
+header "Apple software updates"
+list="$(softwareupdate --list 2>&1)"
+labels_quiet=()
+labels_restart=()
+while IFS= read -r label; do
+    [[ -n $label ]] || continue
+    details="$(grep -A1 -F "Label: $label" <<<"$list" | tail -1)"
+    if [[ $details == *"Action: restart"* || $details == *"Action: shut down"* ]]; then
+        labels_restart+=("$label")
+    else
+        labels_quiet+=("$label")
+    fi
+done < <(sed -n 's/^\* Label: //p' <<<"$list")
+
+if (( ${#labels_quiet[@]} == 0 && ${#labels_restart[@]} == 0 )); then
+    success "No Apple updates"
+fi
+
+if (( ${#labels_quiet[@]} )); then
+    # Only the newest Command Line Tools: older ones are listed alongside it.
+    newest_clt="$(printf '%s\n' "${labels_quiet[@]}" | grep '^Command Line Tools' | sort -V | tail -1)"
+    for label in "${labels_quiet[@]}"; do
+        if [[ $label == "Command Line Tools"* && $label != "$newest_clt" ]]; then
+            continue
+        fi
+        echo "Installing: $label"
+        if sudo softwareupdate --install "$label" --agree-to-license; then
+            success "$label"
+        else
+            error "$label failed"; failed=1
+        fi
+    done
+fi
+
+if (( ${#labels_restart[@]} )); then
+    current_major="$(sw_vers -productVersion | cut -d. -f1)"
+    same_major=()
+    for label in "${labels_restart[@]}"; do
+        version="$(grep -A1 -F "Label: $label" <<<"$list" | tail -1 | sed -n 's/.*Version: \([0-9.]*\).*/\1/p')"
+        printf '  %s needs a restart: %s\n' "${YELLOW}•${RESET}" "$label"
+        [[ ${version%%.*} == "$current_major" ]] && same_major+=("$label")
+    done
+    if (( install_macos && ${#same_major[@]} )); then
+        echo "Installing ${same_major[*]} and restarting (enter your password when asked)..."
+        sudo softwareupdate --install "${same_major[@]}" --agree-to-license --restart
+    else
+        note "Install these from System Settings → General → Software Update"
+    fi
+fi
+
+echo
+if (( failed )); then
+    error "Update finished with errors (see above)"
+    exit 1
+fi
+success "Update complete!"

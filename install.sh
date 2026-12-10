@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# Install workstation tooling on a fresh Debian- or Fedora-based GNOME system.
+# Install workstation tooling on a fresh Debian- or Fedora-based GNOME system,
+# or on a Mac.
+#
+# On macOS it runs macos/provision.sh (Homebrew, the Brewfile, colima) and
+# copies macos/bin into ~/.local/bin; everything else below is Linux-only.
 #
 # Runs the OS-specific provision.sh (installs Docker, VS Code, prerequisites),
 # installs and applies sysctl drop-ins into /etc/sysctl.d,
@@ -22,6 +26,7 @@
 #                      sysctl drop-ins)
 #   debian/            Debian/Ubuntu-only (provision, update)
 #   fedora/            Fedora-only (provision, update)
+#   macos/             macOS-only (Brewfile, provision, update)
 
 set -euo pipefail
 
@@ -38,6 +43,10 @@ warn() { printf '%s warn%s %s\n' "$YELLOW" "$RESET" "$1"; }
 die()  { printf '%serror%s %s\n' "$RED" "$RESET" "$1" >&2; exit 1; }
 
 detect_os() {
+    if [[ "$(uname -s)" == Darwin ]]; then
+        echo "macos"
+        return
+    fi
     if [[ ! -r /etc/os-release ]]; then
         die "cannot read /etc/os-release"
     fi
@@ -75,7 +84,9 @@ install_file() {
     fi
 
     if [[ "$mode" == "preserve" ]]; then
-        install -m "$(stat -c '%a' "$src")" "$src" "$dst"
+        local perms
+        perms="$(stat -c '%a' "$src" 2>/dev/null || stat -f '%Lp' "$src")"
+        install -m "$perms" "$src" "$dst"
     else
         install -m "$mode" "$src" "$dst"
     fi
@@ -168,10 +179,28 @@ pin_to_dash() {
     ok "pinned $entry to dash"
 }
 
+main_macos() {
+    # Linux-only pieces (GNOME, systemd, PipeWire, sysctl, gcr-ssh-agent,
+    # the bash-only `ongoing`) have no macOS counterpart and are skipped.
+    say "installing macos scripts into $BIN_DST"
+    install_dir "$REPO_DIR/macos/bin" "$BIN_DST"
+
+    printf '\n%sDone.%s Open a new terminal so %s%s%s is on your PATH, then run %supdate%s.\n' \
+        "$BOLD" "$RESET" "$DIM" "$BIN_DST" "$RESET" "$BOLD" "$RESET"
+}
+
 main() {
     local os
     os="$(detect_os)"
     say "detected OS: $os"
+
+    if [[ "$os" == macos ]]; then
+        # Install `update` even if one app failed, then report the failure.
+        local rc=0
+        provision "$os" || rc=$?
+        main_macos
+        return "$rc"
+    fi
 
     provision "$os"
 

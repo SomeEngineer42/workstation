@@ -1,7 +1,51 @@
 # workstation
 
 Personal tooling I want to carry across machines. Supports Debian/Ubuntu and
-Fedora hosts running GNOME.
+Fedora hosts running GNOME, and Macs.
+
+## New Mac
+
+1. Sign in, let Jamf/Self Service finish (GlobalProtect comes from there).
+2. In Terminal, install the Command Line Tools (gives you `git`) and wait for
+   the installer window to finish:
+
+   ```sh
+   xcode-select --install
+   ```
+
+3. Clone this repo and run the installer. Expect two password prompts:
+   the Homebrew installer, then `brew bundle` (Homebrew clears sudo's
+   cached password at the start of each `brew` command, on purpose):
+
+   ```sh
+   git clone https://github.com/SomeEngineer42/workstation.git ~/dev/github.com/SomeEngineer42/workstation
+   ~/dev/github.com/SomeEngineer42/workstation/install.sh
+   ```
+
+4. Open a new terminal and run `update` for macOS, App Store and Homebrew
+   updates. Then `gh auth login`, and sign in to Claude, Slack, etc.
+
+`install.sh` on a Mac runs `macos/provision.sh`:
+
+- Homebrew (added to `~/.zprofile`), then everything in `macos/Brewfile`:
+  git, gh, jq, ripgrep, pyenv, colima + the docker CLI, Claude Desktop,
+  Claude Code, VS Code, Chrome, Firefox, Slack, Zoom, Discord,
+  Beyond Compare, Unity Hub. To add an app everywhere, add it to the
+  Brewfile and re-run `install.sh`.
+- Apps already in `/Applications` (dragged in, or pushed by Jamf) are
+  adopted by Homebrew instead of failing, so `update` keeps them current.
+- colima is the Docker runtime (no Docker Desktop) and starts at login.
+- `~/.local/bin` on PATH and pyenv in `~/.zshrc`.
+
+It then copies `macos/bin/update` into `~/.local/bin`. Everything is safe to
+re-run.
+
+`update` upgrades Homebrew packages (`--greedy`, so self-updating apps too),
+App Store apps, and Apple updates that need no restart (Safari, Command Line
+Tools). It lists macOS updates that need a restart; install those from
+System Settings, or `update --macos` to install the current version's
+point releases and restart. A new major macOS version is never installed by
+the script.
 
 ## Layout
 
@@ -41,6 +85,12 @@ debian/                apt-based hosts
 fedora/                dnf-based hosts
   provision.sh         Docker CE, VS Code, prerequisites
   bin/update           dnf upgrade + local .rpm + GlobalProtect + Zoom
+
+macos/                 Macs
+  Brewfile             CLI tools, colima, and apps for `brew bundle`
+  provision.sh         Command Line Tools, Homebrew, adopt existing apps,
+                       Brewfile, colima at login, zsh PATH and pyenv
+  bin/update           Homebrew (--greedy) + App Store + Apple updates
 
 install.sh             OS-aware: runs provision.sh, installs and applies
                        sysctl drop-ins into /etc/sysctl.d, then copies scripts

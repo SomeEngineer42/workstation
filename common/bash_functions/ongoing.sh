@@ -1,6 +1,7 @@
 # ongoing: update and open every repo listed in the "Ongoing projects" Obsidian note.
 #
-#   ongoing         pick an editor, update every repo in parallel, open them in list order
+#   ongoing         pick an editor, pull every repo that's on its default branch
+#                   (in parallel), then open them all in list order
 #   ongoing edit    open the project list in Obsidian
 #
 # Overridable via env:
@@ -83,46 +84,71 @@ _ongoing_stage() {
     printf '%s\t%s\n' "$EPOCHSECONDS" "$2" > "$1.tmp" && mv -f "$1.tmp" "$1"
 }
 
-# Brings one repo onto its default branch and pulls. Reports progress through
-# _ongoing_stage and prints a single "kind<TAB>message" result (kind: ok|warn|fail).
+# Picks the useful line out of git's multi-line error output: the last
+# fatal:/error: line, else the last non-empty line.
+_ongoing_git_error() {
+    local line pick="" last=""
+    while IFS= read -r line; do
+        [[ -n $line ]] || continue
+        last=$line
+        [[ $line == fatal:* || $line == error:* ]] && pick=$line
+    done <<< "$1"
+    pick=${pick:-$last}; pick=${pick#fatal: }; pick=${pick#error: }
+    printf '%s' "${pick:-unknown error}"
+}
+
+# Pulls one repo, but only when it's on its default branch with no local
+# changes; any other branch is assumed to be work in progress and left alone.
+# Reports progress through _ongoing_stage and prints a single
+# "kind<TAB>message" result (kind: ok|info|warn|fail).
 _ongoing_update() {
-    local dir=$1 sf=$2 branch current gitdir out rc before after was=""
+    local dir=$1 sf=$2 branch current gitdir out rc before after was="" notes=()
     local pull_timeout=${ONGOING_PULL_TIMEOUT:-60}
 
-    _ongoing_stage "$sf" "checking for local changes"
+    _ongoing_stage "$sf" "checking current branch"
     gitdir=$(git -C "$dir" rev-parse --absolute-git-dir 2>/dev/null) || { printf 'warn\tnot a git repo\n'; return; }
     current=$(git -C "$dir" branch --show-current 2>/dev/null)
+    [[ -n $current ]] || { printf 'info\tdetached HEAD, left as is\n'; return; }
 
-    if [[ -n $(git -C "$dir" status --porcelain --untracked-files=no 2>/dev/null) ]] ||
-       [[ -e $gitdir/MERGE_HEAD || -d $gitdir/rebase-merge || -d $gitdir/rebase-apply ]]; then
-        printf 'warn\toutstanding work, left on %s (not pulled)\n' "${current:-detached HEAD}"
-        return
-    fi
+    # Ask origin every time: the local origin/HEAD is only set at clone time and
+    # goes stale when the default branch is changed on the server.
+    _ongoing_stage "$sf" "asking origin for its default branch"
+    local cached remote_head line
+    cached=$(git -C "$dir" symbolic-ref --short -q refs/remotes/origin/HEAD 2>/dev/null)
+    cached=${cached#origin/}
+    remote_head=$(timeout 20 git -C "$dir" ls-remote --symref origin HEAD </dev/null 2>/dev/null)
+    while IFS= read -r line; do
+        [[ $line =~ ^ref:\ refs/heads/(.+)[[:space:]]+HEAD$ ]] && { branch=${BASH_REMATCH[1]}; break; }
+    done <<< "$remote_head"
 
-    _ongoing_stage "$sf" "finding default branch"
-    branch=$(git -C "$dir" symbolic-ref --short -q refs/remotes/origin/HEAD 2>/dev/null)
-    if [[ -z $branch ]]; then
-        _ongoing_stage "$sf" "asking origin for its default branch"
-        timeout 20 git -C "$dir" remote set-head origin --auto &>/dev/null
-        branch=$(git -C "$dir" symbolic-ref --short -q refs/remotes/origin/HEAD 2>/dev/null)
+    if [[ -n $branch && $branch != "$cached" ]]; then
+        # Refresh the stale cache so git and editors agree on the default.
+        notes+=("origin's default changed from ${cached:-unset} to $branch")
+        git -C "$dir" show-ref -q --verify "refs/remotes/origin/$branch" &&
+            git -C "$dir" remote set-head origin "$branch" &>/dev/null
     fi
-    branch=${branch#origin/}
+    [[ -n $branch ]] || branch=$cached
     if [[ -z $branch ]]; then
         for branch in main master ""; do
             git -C "$dir" show-ref -q --verify "refs/heads/$branch" && break
         done
     fi
-    [[ -n $branch ]] || { printf "warn\tcouldn't determine default branch, left on %s\n" "${current:-detached HEAD}"; return; }
+    [[ -n $branch ]] || { printf "warn\tcouldn't determine default branch, left on %s\n" "$current"; return; }
+
+    local note
+    for note in "${notes[@]}"; do was+="${was:+; }$note"; done
+    [[ -n $was ]] && was=" ($was)"
 
     if [[ $current != "$branch" ]]; then
-        # No timeout here: killing a checkout halfway leaves a half-switched tree.
-        _ongoing_stage "$sf" "switching ${current:-detached HEAD} → $branch (LFS files can make this slow)"
-        if ! out=$(git -C "$dir" checkout -q "$branch" 2>&1); then
-            out=${out%$'\n'}; out=${out##*$'\n'}
-            printf 'fail\tcheckout %s failed (%s), left on %s\n' "$branch" "${out#error: }" "${current:-detached HEAD}"
-            return
-        fi
-        was=" (was on ${current:-detached HEAD})"
+        printf 'info\ton %s, not the default (%s), left as is%s\n' "$current" "$branch" "$was"
+        return
+    fi
+
+    _ongoing_stage "$sf" "checking for local changes"
+    if [[ -n $(git -C "$dir" status --porcelain --untracked-files=no 2>/dev/null) ]] ||
+       [[ -e $gitdir/MERGE_HEAD || -d $gitdir/rebase-merge || -d $gitdir/rebase-apply ]]; then
+        printf 'warn\toutstanding work on %s, not pulled%s\n' "$branch" "$was"
+        return
     fi
 
     _ongoing_stage "$sf" "pulling $branch (gives up after ${pull_timeout}s)"
@@ -143,7 +169,7 @@ _ongoing_update() {
     elif (( rc == 124 )); then
         printf 'fail\ton %s, pull timed out after %ss, may be behind origin%s\n' "$branch" "$pull_timeout" "$was"
     else
-        out=${out%$'\n'}; out=${out##*$'\n'}; out=${out#fatal: }; out=${out#error: }
+        out=$(_ongoing_git_error "$out")
         printf 'fail\ton %s, pull failed: %s%s\n' "$branch" "${out:-unknown error}" "$was"
     fi
 }
@@ -190,12 +216,12 @@ ongoing() {
         width=0
         for r in "${repos[@]}"; do (( ${#r} > width )) && width=${#r}; done
 
-        export -f _ongoing_update _ongoing_stage
+        export -f _ongoing_update _ongoing_stage _ongoing_git_error
         export ONGOING_PULL_TIMEOUT GIT_TERMINAL_PROMPT=0
         export GIT_SSH_COMMAND=${GIT_SSH_COMMAND:-ssh -o BatchMode=yes -o ConnectTimeout=15}
 
         # Start every update at once. setsid puts each in its own session so
-        # Ctrl-C here can't kill a git checkout halfway through.
+        # Ctrl-C here can't kill a git pull halfway through.
         for i in "${!repos[@]}"; do
             dir=$root/${repos[i]}
             if [[ -d $dir ]]; then
@@ -216,6 +242,7 @@ ongoing() {
                 IFS=$'\t' read -r kind msg < "$tmp/$i.done"
                 case $kind in
                     ok)   sym=✓ col=32 ;;
+                    info) sym=• col=34 ;;
                     warn) sym=! col=33 ;;
                     fail) sym=✗ col=31 ;;
                     *)    sym=- col=2 ;;
@@ -236,7 +263,7 @@ ongoing() {
             local prefix="[$((i + 1))/$total] "
             local avail=$(( ${COLUMNS:-100} - ${#prefix} - width - 5 ))
             (( avail < 20 )) && avail=20
-            (( ${#msg} > avail )) && msg="${msg:0:avail-1}…"
+            (( tty && ${#msg} > avail )) && msg="${msg:0:avail-1}…"
             printf '%s\e[1m%-*s\e[0m  \e[%sm%s\e[0m %s' "$prefix" "$width" "${repos[i]}" "$col" "$sym" "$msg"
         }
 

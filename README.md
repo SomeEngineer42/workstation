@@ -178,9 +178,14 @@ to GCR's. Don't start `ssh-agent` or `gnome-keyring-daemon` by hand.
 Reads a list of repos from an Obsidian note (one `org/repo` path per line,
 bullets and trailing notes allowed, ~~struck-through~~ lines skipped), then:
 
-- Updates every repo in parallel: if there's no uncommitted work, it checks out
-  the default branch and runs `git pull --ff-only` (gives up after
-  `ONGOING_PULL_TIMEOUT`, default 60s). Repos with local changes are left alone.
+- Checks every repo in parallel and runs `git pull --ff-only` only when it's on
+  its default branch with no uncommitted changes (gives up after
+  `ONGOING_PULL_TIMEOUT`, default 60s). A repo on any other branch, or on a
+  detached HEAD, is assumed to be work in progress and left exactly as it is;
+  it never switches branches.
+- The default branch comes from origin on every run, so a default changed on
+  the server is picked up and the local `origin/HEAD` refreshed. The cached one
+  is the fallback when origin can't be reached.
 - Opens each one in a new Cursor or VS Code window, **in list order**. On a cold
   start it waits for the editor to be ready before opening the next window.
 - Shows live progress for each repo, then a summary.

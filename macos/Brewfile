@@ -6,8 +6,9 @@
 # Casks marked auto_updates by Homebrew (Chrome, Slack, VS Code, ...) update
 # themselves; `update` also runs `brew upgrade --greedy` so they never lag.
 #
-# GlobalProtect is not here on purpose: on WBD Macs it comes from Jamf
-# (Self Service), which also owns its configuration.
+# The GlobalProtect app is not here on purpose: on WBD Macs it comes from
+# Jamf (Self Service), which also owns its configuration. openconnect below
+# is a command-line alternative: sudo openconnect --protocol=gp <portal>.
 
 # ---------- CLI ----------
 brew "git"
@@ -18,6 +19,7 @@ brew "ripgrep"
 brew "wget"
 brew "coreutils"          # GNU timeout, stat etc. for scripts shared with Linux
 brew "mas"                # App Store updates from the command line (update)
+brew "openconnect"        # GlobalProtect-compatible VPN client (--protocol=gp)
 brew "pyenv"
 brew "pyenv-virtualenv"
 # What pyenv builds Python against. Listed so `brew autoremove` (in update)

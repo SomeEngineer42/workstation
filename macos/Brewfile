@@ -1,0 +1,50 @@
+# Everything macos/provision.sh installs, via `brew bundle`.
+#
+# Add a line here and re-run install.sh to put something on every Mac.
+# Removing a line does NOT uninstall it (no --cleanup); do that by hand.
+#
+# Casks marked auto_updates by Homebrew (Chrome, Slack, VS Code, ...) update
+# themselves; `update` also runs `brew upgrade --greedy` so they never lag.
+#
+# GlobalProtect is not here on purpose: on WBD Macs it comes from Jamf
+# (Self Service), which also owns its configuration.
+
+# ---------- CLI ----------
+brew "git"
+brew "git-lfs"
+brew "gh"
+brew "jq"
+brew "ripgrep"
+brew "wget"
+brew "coreutils"          # GNU timeout, stat etc. for scripts shared with Linux
+brew "mas"                # App Store updates from the command line (update)
+brew "pyenv"
+brew "pyenv-virtualenv"
+# What pyenv builds Python against. Listed so `brew autoremove` (in update)
+# never removes them: a pyenv Python loses ssl, and with it pip, if
+# openssl@3 goes away.
+brew "openssl@3"
+brew "readline"
+brew "sqlite"
+brew "xz"
+brew "zlib"
+brew "tcl-tk"
+
+# ---------- containers (colima instead of Docker Desktop) ----------
+brew "colima"             # Lima VM running dockerd; no Docker Desktop licence
+brew "docker"             # the CLI only
+brew "docker-buildx"
+brew "docker-compose"
+brew "docker-credential-helper"   # docker-credential-osxkeychain
+
+# ---------- apps ----------
+cask "claude"             # Claude Desktop
+cask "claude-code"        # Claude Code CLI
+cask "visual-studio-code"
+cask "google-chrome"
+cask "firefox"
+cask "slack"
+cask "zoom"
+cask "discord"
+cask "beyond-compare"
+cask "unity-hub"

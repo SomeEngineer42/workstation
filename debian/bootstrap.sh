@@ -26,12 +26,15 @@
 # Usage:
 #   sudo debian/bootstrap.sh --disk /dev/disk/by-id/nvme-... --hostname box \
 #       --user matt [--fullname "Matt W"] [--data /dev/disk/by-id/ata-...:/data] \
-#       [--timezone America/Los_Angeles] [--swap 16G] [--dry-run]
+#       [--timezone America/Los_Angeles] [--swap 16G] [--worker yes|no] [--dry-run]
 #   sudo debian/bootstrap.sh --plan FILE [--dry-run]
 #
 # A plan file holds the same settings, one key=value per line (disk,
-# hostname, user, fullname, data, suite, timezone, locale, keymap, swap;
-# `data` may repeat). Options after --plan override it.
+# hostname, user, fullname, data, suite, timezone, locale, keymap, swap,
+# worker; `data` may repeat). Options after --plan override it.
+#
+# worker=yes|no answers install.sh's "is this a worker machine?" (reached
+# over SSH: never sleeps on AC) ahead of time, so first login doesn't ask.
 
 set -euo pipefail
 
@@ -46,7 +49,7 @@ TARGET=/mnt/target
 MIRROR=http://deb.debian.org/debian
 
 DISK="" HOSTNAME_="" USERNAME="" FULLNAME=""
-SUITE="" TIMEZONE="UTC" LOCALE="en_US.UTF-8" KEYMAP="us" SWAP="8G"
+SUITE="" TIMEZONE="UTC" LOCALE="en_US.UTF-8" KEYMAP="us" SWAP="8G" WORKER=""
 DATA=() DRY_RUN=0 ASSUME_YES=0
 
 usage() { sed -n '2,/^$/{s/^# \{0,1\}//;p}' "${BASH_SOURCE[0]}"; exit "${1:-0}"; }
@@ -64,6 +67,7 @@ set_opt() {
         locale)    LOCALE="$2" ;;
         keymap)    KEYMAP="$2" ;;
         swap)      SWAP="$2" ;;
+        worker)    WORKER="$2" ;;
         *)         return 1 ;;
     esac
 }
@@ -95,6 +99,7 @@ parse_args() {
             --locale)    LOCALE="$2"; shift ;;
             --keymap)    KEYMAP="$2"; shift ;;
             --swap)      SWAP="$2"; shift ;;
+            --worker)    WORKER="$2"; shift ;;
             --dry-run)   DRY_RUN=1 ;;
             --yes)       ASSUME_YES=1 ;;
             -h|--help)   usage 0 ;;
@@ -140,6 +145,7 @@ validate() {
     [[ "$USERNAME" =~ ^[a-z_][a-z0-9_-]*$ ]] || die "bad user name: $USERNAME"
     [[ "$HOSTNAME_" =~ ^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$ ]] || die "bad hostname: $HOSTNAME_"
     [[ "$SWAP" =~ ^(0|[0-9]+[MG])$ ]] || die "--swap must be 0 or like 8G / 512M"
+    [[ "$WORKER" =~ ^(yes|no)?$ ]] || die "--worker must be yes or no"
     [[ -e "/usr/share/zoneinfo/$TIMEZONE" ]] || die "unknown timezone: $TIMEZONE"
     if [[ -z "$SUITE" ]]; then
         SUITE="$(. /etc/os-release && echo "${VERSION_CODENAME:-}")"
@@ -169,6 +175,7 @@ show_plan() {
     say "plan"
     printf '  Debian %s, hostname %s, user %s, %s, %s, keymap %s, swap %s\n' \
         "$SUITE" "$HOSTNAME_" "$USERNAME" "$TIMEZONE" "$LOCALE" "$KEYMAP" "$SWAP"
+    printf '  worker machine: %s\n' "${WORKER:-ask at first login}"
     printf '\n  %sERASE%s %s -> EFI 1G, /boot 2G, LUKS / (rest)\n' "$RED" "$RESET" "$DISK"
     lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL,MODEL "$DISK" | sed 's/^/    /'
     local spec
@@ -444,6 +451,10 @@ EOF
     # Skip GNOME's first-login setup and its "Welcome" dialog, which would
     # otherwise cover the first-run terminal.
     echo yes >"$TARGET$home/.config/gnome-initial-setup-done"
+    if [[ -n "$WORKER" ]]; then
+        install -d "$TARGET$home/.config/workstation"
+        echo "worker=$WORKER" >"$TARGET$home/.config/workstation/machine"
+    fi
     install -d "$TARGET/etc/dconf/profile" "$TARGET/etc/dconf/db/local.d"
     printf 'user-db:user\nsystem-db:local\n' >"$TARGET/etc/dconf/profile/user"
     printf "[org/gnome/shell]\nwelcome-dialog-last-shown-version='999'\n" \

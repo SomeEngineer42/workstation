@@ -39,6 +39,9 @@ one go, only what you can't infer:
 
 - what the machine is for (dev workstation, Docker or VM host, media or
   datasets, builds), if the hardware doesn't make it obvious;
+- whether it is a worker machine: one they will reach over SSH, so on AC
+  it never sleeps (the display still turns off). Not every machine is;
+  ask even when the hardware makes the rest obvious;
 - whether anything on the disks must be kept (only if they aren't blank);
 - the hostname.
 
@@ -72,6 +75,7 @@ user=matt
 fullname=Matt Example
 timezone=America/New_York
 swap=8G
+worker=yes
 data=/dev/disk/by-id/ata-...:/home
 data=/dev/disk/by-id/ata-...:/data
 ```

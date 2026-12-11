@@ -19,6 +19,8 @@ brew "gh"
 brew "jq"
 brew "ripgrep"
 brew "wget"
+brew "tmux"               # sessions that survive a dropped SSH connection
+brew "mosh"               # SSH that roams and survives flaky networks
 brew "coreutils"          # GNU timeout, stat etc. for scripts shared with Linux
 brew "mas"                # App Store updates from the command line (update)
 brew "openconnect"        # GlobalProtect-compatible VPN client (--protocol=gp)

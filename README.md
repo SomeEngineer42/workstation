@@ -34,7 +34,7 @@ from the USB stick gets the answer from its install plan instead.
 `install.sh` on a Mac runs `macos/provision.sh`:
 
 - Homebrew (added to `~/.zprofile`), then everything in `macos/Brewfile`:
-  git, gh, jq, ripgrep, pyenv, openconnect, colima + the docker CLI,
+  git, gh, jq, ripgrep, tmux, mosh, pyenv, openconnect, colima + the docker CLI,
   Claude Desktop, Claude Code, VS Code, Chrome, Firefox, Slack, Zoom,
   Discord, Beyond Compare, Unity Hub. To add an app everywhere, add it to the
   Brewfile and re-run `install.sh`.
@@ -49,6 +49,15 @@ from the USB stick gets the answer from its install plan instead.
   Login yourself (System Settings > General > Sharing); the script only
   warns if it is off. Other Macs' power settings are left alone, and
   answering no later doesn't undo these.
+- Worker machines only, for VNC: window, Dock and Finder animations off and
+  desktop widgets hidden (per-user `defaults`; undo with `defaults delete`),
+  and a warning if Screen Sharing is off. Do these by hand once, since
+  macOS won't let a script: Accessibility > Display > Reduce motion and
+  Reduce transparency, a solid-colour wallpaper, and Spotlight > Search
+  Privacy for `~/dev`. Connect over an SSH tunnel
+  (`ssh -L 5901:localhost:5900 <mac>`, then VNC to `localhost:5901`).
+  For mosh, run `mosh --server=/opt/homebrew/bin/mosh-server <mac>`:
+  SSH commands don't load Homebrew's PATH.
 
 It then copies `macos/bin/update` into `~/.local/bin`. Everything is safe to
 re-run.
@@ -106,7 +115,8 @@ macos/                 Macs
   Brewfile             CLI tools, colima, and apps for `brew bundle`
   provision.sh         Command Line Tools, Homebrew, adopt existing apps,
                        Brewfile, colima at login, zsh PATH and pyenv,
-                       workers: awake on AC, display off after 10 min
+                       workers: awake on AC, display off after 10 min,
+                       no animations or desktop widgets (VNC)
   bin/update           Homebrew (--greedy) + App Store + GP Connect +
                        Apple updates
 
@@ -203,8 +213,8 @@ the official upstream repos), then **copies** `common/` + the per-OS `bin/`
 and systemd units into `~/.local/bin` and `~/.config/systemd/user`.
 
 On a worker machine (see the question above) it also sets GNOME to never
-suspend on AC and to blank the screen after 10 minutes, and warns if no SSH
-server is running.
+suspend on AC, to blank the screen after 10 minutes and to skip animations
+(remote desktop), and warns if no SSH server is running.
 
 Files are copied rather than symlinked so the repo can live anywhere and be
 moved or deleted after install. To push local edits from the repo, re-run

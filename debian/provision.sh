@@ -95,7 +95,8 @@ install_cli_tools() {
     apt_install \
         gh git-lfs ripgrep rsync tmux mosh \
         build-essential pkg-config libc6-dev zlib1g-dev \
-        libfuse2t64 usbutils pavucontrol
+        libfuse2t64 usbutils pavucontrol \
+        remmina remmina-plugin-vnc
 }
 
 # ---------- backports (current kernels) ----------

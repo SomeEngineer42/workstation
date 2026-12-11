@@ -6,7 +6,7 @@
 #
 # Steps:
 #   1. Xcode Command Line Tools (git, compilers)
-#   2. Homebrew, wired into ~/.zprofile
+#   2. Homebrew, wired into ~/.zshenv (for SSH commands) and ~/.zprofile
 #   3. `brew bundle` installs everything in macos/Brewfile, adopting apps
 #      already in /Applications so `brew upgrade` keeps them current
 #   4. colima as the Docker runtime, started at login
@@ -72,6 +72,11 @@ install_homebrew() {
         /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
     fi
     eval "$("$prefix/bin/brew" shellenv)"
+    # ~/.zshenv is read by every zsh, including the non-login shell that runs
+    # `ssh mac 'cmd'` and mosh-server, which otherwise get /usr/bin:/bin only.
+    # ~/.zprofile stays too: /etc/zprofile's path_helper reorders PATH in
+    # login shells, and this puts Homebrew back in front afterwards.
+    append_once "$HOME/.zshenv" "brew shellenv" "eval \"\$($prefix/bin/brew shellenv)\""
     append_once "$HOME/.zprofile" "brew shellenv" "eval \"\$($prefix/bin/brew shellenv)\""
     brew analytics off >/dev/null 2>&1 || true
 }

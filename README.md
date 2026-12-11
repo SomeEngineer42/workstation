@@ -33,7 +33,8 @@ from the USB stick gets the answer from its install plan instead.
 
 `install.sh` on a Mac runs `macos/provision.sh`:
 
-- Homebrew (added to `~/.zprofile`), then everything in `macos/Brewfile`:
+- Homebrew (added to `~/.zshenv` and `~/.zprofile`, so commands run over
+  SSH or mosh find Homebrew's tools too), then everything in `macos/Brewfile`:
   git, gh, jq, ripgrep, tmux, mosh, pyenv, openconnect, colima + the docker CLI,
   Claude Desktop, Claude Code, VS Code, Chrome, Firefox, Slack, Zoom,
   Discord, Beyond Compare, Unity Hub. To add an app everywhere, add it to the
@@ -56,8 +57,8 @@ from the USB stick gets the answer from its install plan instead.
   Reduce transparency, a solid-colour wallpaper, and Spotlight > Search
   Privacy for `~/dev`. Connect over an SSH tunnel
   (`ssh -L 5901:localhost:5900 <mac>`, then VNC to `localhost:5901`).
-  For mosh, run `mosh --server=/opt/homebrew/bin/mosh-server <mac>`:
-  SSH commands don't load Homebrew's PATH.
+  For a terminal that survives dropped connections, run
+  `mosh <mac> -- tmux new -A -s main`.
 
 It then copies `macos/bin/update` into `~/.local/bin`. Everything is safe to
 re-run.

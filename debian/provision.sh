@@ -93,7 +93,7 @@ install_prereqs() {
 install_cli_tools() {
     say "CLI tooling"
     apt_install \
-        gh git-lfs ripgrep rsync \
+        gh git-lfs ripgrep rsync tmux mosh \
         build-essential pkg-config libc6-dev zlib1g-dev \
         libfuse2t64 usbutils pavucontrol
 }

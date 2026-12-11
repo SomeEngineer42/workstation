@@ -210,6 +210,9 @@ configure_worker_linux() {
         gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing'
         gsettings set org.gnome.desktop.session idle-delay 600
         ok "on AC: no suspend; screen blanks after 10 minutes"
+        # Animations cost bandwidth and lag over VNC / remote desktop.
+        gsettings set org.gnome.desktop.interface enable-animations false
+        ok "animations off (for remote desktop)"
     else
         warn "gsettings not found; set suspend and screen blank by hand"
     fi

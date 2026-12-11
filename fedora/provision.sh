@@ -31,7 +31,7 @@ dnf_install() {
 # ---------- prerequisites ----------
 install_prereqs() {
     say "prerequisites"
-    dnf_install curl jq git python3 python3-gobject dnf-plugins-core
+    dnf_install curl jq git python3 python3-gobject dnf-plugins-core tmux mosh
 }
 
 # ---------- Docker CE (docker.com repo) ----------

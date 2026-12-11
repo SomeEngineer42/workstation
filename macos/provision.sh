@@ -14,6 +14,8 @@
 #   6. Worker machines only (install.sh asks, and saves the answer in
 #      ~/.config/workstation/machine): on AC never idle-sleep, so it is
 #      reachable over SSH, display off after 10 minutes; checks Remote Login
+#   7. Worker machines only: fewer animations and no desktop widgets, for
+#      VNC; checks Screen Sharing
 #
 # Expect one password prompt (two on a brand-new Mac: the Homebrew installer
 # asks too), plus one more whenever the power settings need changing.
@@ -207,6 +209,64 @@ configure_power() {
     fi
 }
 
+# ---------- remote desktop (worker machines) ----------
+# VNC resends whatever changes on screen, so animations and desktop widgets
+# cost bandwidth and lag. These are per-user defaults, safe to undo with
+# `defaults delete <domain> <key>`. Reduce transparency and Reduce motion
+# matter most but macOS won't let a script set them, so they're a reminder.
+# One per line: domain key type value (as `defaults read` prints it).
+REMOTE_DEFAULTS="
+NSGlobalDomain           NSAutomaticWindowAnimationsEnabled bool   0
+NSGlobalDomain           NSWindowResizeTime                 float  0.001
+com.apple.dock           launchanim                         bool   0
+com.apple.dock           magnification                      bool   0
+com.apple.dock           mineffect                          string scale
+com.apple.finder         DisableAllAnimations               bool   1
+com.apple.WindowManager  StandardHideWidgets                bool   1
+com.apple.WindowManager  StageManagerHideWidgets            bool   1
+"
+
+configure_remote_desktop() {
+    say "remote desktop (workers: fewer animations, no desktop widgets)"
+    local machine="$HOME/.config/workstation/machine"
+    if ! grep -qx 'worker=yes' "$machine" 2>/dev/null; then
+        ok "not a worker machine; left alone"
+        return
+    fi
+    local domain key type value arg restart=""
+    while read -r domain key type value; do
+        [[ -n "$domain" ]] || continue
+        if [[ "$(defaults read "$domain" "$key" 2>/dev/null)" == "$value" ]]; then
+            continue
+        fi
+        arg="$value"
+        if [[ "$type" == bool ]]; then
+            if [[ "$value" == 1 ]]; then arg=true; else arg=false; fi
+        fi
+        defaults write "$domain" "$key" "-$type" "$arg"
+        ok "set $domain $key = $arg"
+        case "$domain" in
+            com.apple.dock)   restart="$restart Dock" ;;
+            com.apple.finder) restart="$restart Finder" ;;
+        esac
+    done <<EOF
+$REMOTE_DEFAULTS
+EOF
+    local app
+    for app in $(printf '%s\n' $restart | sort -u); do
+        killall "$app" 2>/dev/null || true
+    done
+    ok "animations and desktop widgets are off (some apps pick it up on relaunch)"
+
+    if nc -z -G 2 localhost 5900 >/dev/null 2>&1; then
+        ok "Screen Sharing (VNC) is on"
+    else
+        warn "Screen Sharing is off: System Settings > General > Sharing > Screen Sharing"
+    fi
+    warn "by hand, once: Accessibility > Display > Reduce motion and Reduce transparency,"
+    warn "a solid-colour wallpaper, and Spotlight > Search Privacy for ~/dev"
+}
+
 main() {
     [[ "$(uname -s)" == Darwin ]] || die "this is the macOS provisioner"
     install_clt
@@ -215,6 +275,7 @@ main() {
     configure_docker
     configure_shell
     configure_power
+    configure_remote_desktop
     if (( BUNDLE_FAILED )); then
         warn "brew bundle failed for some apps; scroll up for 'Error:'."
         warn "'Operation not permitted' on an app in /Applications is macOS App"

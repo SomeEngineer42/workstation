@@ -14,6 +14,8 @@
 # Brings a Mac up to date:
 #   • Homebrew formulae and casks, including self-updating apps (--greedy)
 #   • App Store apps (mas)
+#   • GP Connect, the GlobalProtect-openconnect GUI (GitHub releases; not in
+#     Homebrew): installed if missing, upgraded unless it is running
 #   • Apple updates that need no restart (Safari, Command Line Tools)
 #   • Lists the macOS updates that need a restart; install those yourself
 #     from System Settings, since Apple Silicon wants your password there
@@ -69,6 +71,66 @@ fi
 sudo -v || { error "sudo is required"; exit 1; }
 ( while kill -0 "$$" 2>/dev/null; do sudo -n -v 2>/dev/null; sleep 50; done ) &
 
+# GP Connect is yuezk/GlobalProtect-openconnect's GUI (the same project the
+# Debian update installs). Not in Homebrew, so fetched from GitHub releases.
+# Installed only when the checksum matches and the app is signed by the
+# project's Developer ID team; never replaced while running (drops the VPN).
+readonly GP_REPO=yuezk/GlobalProtect-openconnect
+readonly GP_APP="/Applications/GP Connect.app"
+readonly GP_TEAM=2V53V62NSV   # Developer ID Application: Tangramly, LLC
+
+update_gpconnect() {
+    header "GP Connect (GlobalProtect-openconnect)"
+    local arch current="" latest release url tmp app team
+    case "$(uname -m)" in
+        arm64) arch=arm64 ;;
+        *) note "no GP Connect build for $(uname -m) Macs; skipping"; return 0 ;;
+    esac
+    if [[ -d $GP_APP ]]; then
+        current="$(defaults read "$GP_APP/Contents/Info" CFBundleShortVersionString 2>/dev/null)"
+        echo "Current version: ${current:-unknown}"
+    else
+        echo "GP Connect not installed"
+    fi
+
+    release="$(curl -fsSL "https://api.github.com/repos/$GP_REPO/releases/latest")" \
+        || { error "could not reach GitHub for the latest GP Connect release"; return 1; }
+    latest="$(jq -r '.tag_name // empty' <<<"$release")"
+    url="$(jq -r --arg re "^GPConnect_.*_${arch}\\.zip$" \
+        '.assets[] | select(.name | test($re)) | .browser_download_url' <<<"$release" | head -1)"
+    [[ -n $latest && -n $url ]] || { error "no macOS $arch build in the latest release"; return 1; }
+
+    if [[ "v$current" == "$latest" ]]; then
+        success "GP Connect is up to date ($latest)"
+        return 0
+    fi
+    if pgrep -xq gpgui; then
+        note "GP Connect $latest is available but the app is running; quit it and re-run update"
+        return 0
+    fi
+
+    echo "Installing GP Connect $latest..."
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+    curl -fsSL --retry 3 -o "$tmp/gp.zip" "$url" \
+        && curl -fsSL --retry 3 -o "$tmp/gp.zip.sha256" "$url.sha256" \
+        || { error "download failed: $url"; return 1; }
+    if [[ "$(awk '{print $1}' "$tmp/gp.zip.sha256")" != "$(shasum -a 256 "$tmp/gp.zip" | awk '{print $1}')" ]]; then
+        error "GP Connect checksum mismatch; not installing"; return 1
+    fi
+    mkdir "$tmp/x" && ditto -x -k "$tmp/gp.zip" "$tmp/x" || { error "could not unpack GP Connect"; return 1; }
+    app="$tmp/x/$(basename "$GP_APP")"
+    team="$(codesign -dv "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+    if ! codesign --verify --deep --strict "$app" 2>/dev/null || [[ $team != "$GP_TEAM" ]]; then
+        error "GP Connect signature check failed (team '${team:-none}'); not installing"; return 1
+    fi
+    if [[ -d $GP_APP ]] && ! rm -rf "$GP_APP"; then
+        error "could not remove the old GP Connect (macOS App Management?)"; return 1
+    fi
+    ditto "$app" "$GP_APP" || { error "could not copy GP Connect into /Applications"; return 1; }
+    success "GP Connect $latest installed; open it once to enter your licence and approve its helper"
+}
+
 header "App Store"
 if command -v mas >/dev/null; then
     if mas upgrade; then
@@ -79,6 +141,8 @@ if command -v mas >/dev/null; then
 else
     note "mas not installed; skipping App Store"
 fi
+
+update_gpconnect || failed=1
 
 header "Apple software updates"
 list="$(softwareupdate --list 2>&1)"

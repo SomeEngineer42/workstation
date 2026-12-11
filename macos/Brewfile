@@ -6,9 +6,11 @@
 # Casks marked auto_updates by Homebrew (Chrome, Slack, VS Code, ...) update
 # themselves; `update` also runs `brew upgrade --greedy` so they never lag.
 #
-# The GlobalProtect app is not here on purpose: on WBD Macs it comes from
-# Jamf (Self Service), which also owns its configuration. openconnect below
-# is a command-line alternative: sudo openconnect --protocol=gp <portal>.
+# Palo Alto's GlobalProtect app is not here on purpose: on WBD Macs it comes
+# from Jamf (Self Service), which also owns its configuration. The
+# GlobalProtect-openconnect GUI (GP Connect) has no cask; `update` installs
+# it from GitHub. openconnect below is its command-line counterpart:
+# sudo openconnect --protocol=gp <portal>.
 
 # ---------- CLI ----------
 brew "git"

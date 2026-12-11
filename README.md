@@ -41,8 +41,11 @@ It then copies `macos/bin/update` into `~/.local/bin`. Everything is safe to
 re-run.
 
 `update` upgrades Homebrew packages (`--greedy`, so self-updating apps too),
-App Store apps, and Apple updates that need no restart (Safari, Command Line
-Tools). It lists macOS updates that need a restart; install those from
+App Store apps, GP Connect (the GlobalProtect-openconnect GUI, from its
+GitHub releases; checksum and Developer ID team checked, never replaced
+while running), and Apple updates that need no restart (Safari, Command Line
+Tools). On a new Mac, `update` is what installs GP Connect; open it once to
+enter the licence. It lists macOS updates that need a restart; install those from
 System Settings, or `update --macos` to install the current version's
 point releases and restart. A new major macOS version is never installed by
 the script.
@@ -90,7 +93,8 @@ macos/                 Macs
   Brewfile             CLI tools, colima, and apps for `brew bundle`
   provision.sh         Command Line Tools, Homebrew, adopt existing apps,
                        Brewfile, colima at login, zsh PATH and pyenv
-  bin/update           Homebrew (--greedy) + App Store + Apple updates
+  bin/update           Homebrew (--greedy) + App Store + GP Connect +
+                       Apple updates
 
 install.sh             OS-aware: runs provision.sh, installs and applies
                        sysctl drop-ins into /etc/sysctl.d, then copies scripts

@@ -25,6 +25,12 @@ Fedora hosts running GNOME, and Macs.
 4. Open a new terminal and run `update` for macOS, App Store and Homebrew
    updates. Then `gh auth login`, and sign in to Claude, Slack, etc.
 
+`install.sh` first asks whether this is a **worker machine**: one you reach
+over SSH. Not every machine is. The answer is saved in
+`~/.config/workstation/machine` and reused on every re-run; to change it,
+run `install.sh --worker` or `install.sh --not-worker`. A machine installed
+from the USB stick gets the answer from its install plan instead.
+
 `install.sh` on a Mac runs `macos/provision.sh`:
 
 - Homebrew (added to `~/.zprofile`), then everything in `macos/Brewfile`:
@@ -36,6 +42,13 @@ Fedora hosts running GNOME, and Macs.
   adopted by Homebrew instead of failing, so `update` keeps them current.
 - colima is the Docker runtime (no Docker Desktop) and starts at login.
 - `~/.local/bin` on PATH and pyenv in `~/.zshrc`.
+- Worker machines only: on AC power the Mac never sleeps when idle, so it
+  stays reachable over SSH, but the display turns off after 10 minutes.
+  Battery settings are unchanged. Keep the lid open: a closed lid still
+  sleeps the Mac unless an external display is attached. Turn on Remote
+  Login yourself (System Settings > General > Sharing); the script only
+  warns if it is off. Other Macs' power settings are left alone, and
+  answering no later doesn't undo these.
 
 It then copies `macos/bin/update` into `~/.local/bin`. Everything is safe to
 re-run.
@@ -92,11 +105,14 @@ fedora/                dnf-based hosts
 macos/                 Macs
   Brewfile             CLI tools, colima, and apps for `brew bundle`
   provision.sh         Command Line Tools, Homebrew, adopt existing apps,
-                       Brewfile, colima at login, zsh PATH and pyenv
+                       Brewfile, colima at login, zsh PATH and pyenv,
+                       workers: awake on AC, display off after 10 min
   bin/update           Homebrew (--greedy) + App Store + GP Connect +
                        Apple updates
 
-install.sh             OS-aware: runs provision.sh, installs and applies
+install.sh             Asks once if this is a worker machine (saved in
+                       ~/.config/workstation/machine; --worker/--not-worker).
+                       OS-aware: runs provision.sh, installs and applies
                        sysctl drop-ins into /etc/sysctl.d, then copies scripts
                        into ~/.local/bin, shell functions into
                        ~/.bash_functions (adds a loader to ~/.bashrc if
@@ -185,6 +201,10 @@ The installer detects Debian vs Fedora via `/etc/os-release`, runs the
 matching `provision.sh` (installs Docker CE, VS Code, and prerequisites via
 the official upstream repos), then **copies** `common/` + the per-OS `bin/`
 and systemd units into `~/.local/bin` and `~/.config/systemd/user`.
+
+On a worker machine (see the question above) it also sets GNOME to never
+suspend on AC and to blank the screen after 10 minutes, and warns if no SSH
+server is running.
 
 Files are copied rather than symlinked so the repo can live anywhere and be
 moved or deleted after install. To push local edits from the repo, re-run

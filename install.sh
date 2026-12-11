@@ -2,6 +2,12 @@
 # Install workstation tooling on a fresh Debian- or Fedora-based GNOME system,
 # or on a Mac.
 #
+# Usage: install.sh [--worker | --not-worker]
+#
+# First it asks whether this is a worker machine (reached over SSH: never
+# sleeps on AC, display still turns off) and saves the answer in
+# ~/.config/workstation/machine. Later runs reuse it; the flags change it.
+#
 # On macOS it runs macos/provision.sh (Homebrew, the Brewfile, colima) and
 # copies macos/bin into ~/.local/bin; everything else below is Linux-only.
 #
@@ -146,6 +152,74 @@ EOF
     ok "added bash functions loader to $rc"
 }
 
+# ---------- what kind of machine ----------
+# Not every machine is a worker. A worker is reached over SSH, so on AC it
+# never idle-sleeps, while its display still turns off. The answer is asked
+# once and kept in $MACHINE_FILE (key=value, read by the provisioners too);
+# --worker / --not-worker change it. debian/bootstrap.sh writes it from the
+# install plan, so a USB-installed machine isn't asked again.
+MACHINE_FILE="$HOME/.config/workstation/machine"
+WORKER_FLAG=""
+
+saved_worker() {
+    [[ -r "$MACHINE_FILE" ]] && sed -nE 's/^worker=(yes|no)$/\1/p' "$MACHINE_FILE" | tail -1
+}
+
+save_worker() {
+    mkdir -p "$(dirname "$MACHINE_FILE")"
+    local tmp; tmp="$(mktemp)"
+    { [[ -r "$MACHINE_FILE" ]] && grep -v '^worker=' "$MACHINE_FILE"; echo "worker=$1"; } >"$tmp"
+    mv "$tmp" "$MACHINE_FILE"
+}
+
+decide_worker() {
+    say "machine type"
+    local answer reply
+    if [[ -n "$WORKER_FLAG" ]]; then
+        answer="$WORKER_FLAG"
+    else
+        answer="$(saved_worker || true)"
+        if [[ -n "$answer" ]]; then
+            ok "worker=$answer (saved in $MACHINE_FILE; change with --worker or --not-worker)"
+            return
+        fi
+        if [[ ! -t 0 ]]; then
+            warn "no answer saved and no terminal to ask; treating as not a worker this run"
+            return
+        fi
+        echo "A worker machine is one you reach over SSH. On AC power it never sleeps;"
+        echo "its display still turns off after 10 minutes. Battery behaviour is unchanged."
+        read -rp "Is this a worker machine? [y/N] " reply
+        case "$reply" in [Yy]*) answer=yes ;; *) answer=no ;; esac
+    fi
+    save_worker "$answer"
+    ok "worker=$answer (saved in $MACHINE_FILE)"
+}
+
+is_worker() { [[ "$(saved_worker || true)" == yes ]]; }
+
+configure_worker_linux() {
+    # GNOME, per user: never suspend on AC, blank the screen after 10 min.
+    # (The login screen's own AC setting is debian/provision.sh's job.)
+    say "worker power"
+    if ! is_worker; then
+        ok "not a worker; power settings left alone"
+        return
+    fi
+    if command -v gsettings >/dev/null; then
+        gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing'
+        gsettings set org.gnome.desktop.session idle-delay 600
+        ok "on AC: no suspend; screen blanks after 10 minutes"
+    else
+        warn "gsettings not found; set suspend and screen blank by hand"
+    fi
+    if systemctl is-active --quiet ssh 2>/dev/null || systemctl is-active --quiet sshd 2>/dev/null; then
+        ok "SSH server is running"
+    else
+        warn "SSH server is not running: install openssh-server and enable ssh (sshd on Fedora)"
+    fi
+}
+
 provision() {
     local os="$1"
     local script="$REPO_DIR/$os/provision.sh"
@@ -190,9 +264,20 @@ main_macos() {
 }
 
 main() {
+    while (( $# )); do
+        case "$1" in
+            --worker)     WORKER_FLAG=yes ;;
+            --not-worker) WORKER_FLAG=no ;;
+            -h|--help)    sed -n '2,/^$/{s/^# \{0,1\}//;p;}' "${BASH_SOURCE[0]}"; exit 0 ;;
+            *)            die "unknown argument: $1 (try --worker, --not-worker)" ;;
+        esac
+        shift
+    done
+
     local os
     os="$(detect_os)"
     say "detected OS: $os"
+    decide_worker
 
     if [[ "$os" == macos ]]; then
         # Install `update` even if one app failed, then report the failure.
@@ -241,6 +326,8 @@ main() {
         systemctl --user restart "$unit"
         ok "$unit active"
     done
+
+    configure_worker_linux
 
     printf '\n%sDone.%s Ensure %s%s%s is on your PATH.\n' \
         "$BOLD" "$RESET" "$DIM" "$BIN_DST" "$RESET"

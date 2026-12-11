@@ -11,10 +11,14 @@
 #      already in /Applications so `brew upgrade` keeps them current
 #   4. colima as the Docker runtime, started at login
 #   5. Shell startup: ~/.local/bin on PATH, pyenv
+#   6. Worker machines only (install.sh asks, and saves the answer in
+#      ~/.config/workstation/machine): on AC never idle-sleep, so it is
+#      reachable over SSH, display off after 10 minutes; checks Remote Login
 #
 # Expect one password prompt (two on a brand-new Mac: the Homebrew installer
-# asks too). Homebrew clears sudo's cached password the first time each
-# `brew` command needs root, by design, so keep it to one `brew bundle`.
+# asks too), plus one more whenever the power settings need changing.
+# Homebrew clears sudo's cached password the first time each `brew` command
+# needs root, by design, so keep it to one `brew bundle`.
 #
 # Upgrades afterwards are `update` (macos/bin/update).
 
@@ -148,6 +152,61 @@ configure_shell() {
     append_once "$HOME/.zshrc" 'pyenv init' 'command -v pyenv >/dev/null && eval "$(pyenv init - zsh)" && eval "$(pyenv virtualenv-init -)"'
 }
 
+# ---------- power (worker machines) ----------
+# Only when ~/.config/workstation/machine says worker=yes (install.sh asks).
+# Other Macs keep whatever power settings they have; answering no later does
+# not undo these, so set them back in System Settings if a worker retires.
+#
+# On AC the Mac never idle-sleeps, so SSH always answers, but the display
+# still turns off after 10 minutes so nothing stays lit on the panel.
+# Battery settings are left alone: a laptop in a bag should still sleep.
+#   sleep 0         never sleep when idle
+#   displaysleep 10 display off after 10 minutes idle
+#   womp 1          wake for network access
+#   tcpkeepalive 1  keep connections alive through any sleep that does happen
+#   ttyskeepawake 1 an open SSH session keeps the Mac awake, on battery too
+# A closed lid still sleeps the Mac unless an external display, keyboard and
+# power are attached (clamshell mode), so leave the lid open when remote.
+AC_POWER="sleep=0 displaysleep=10 womp=1 tcpkeepalive=1 ttyskeepawake=1"
+
+ac_power_value() {
+    # ac_power_value <key> — current AC setting from `pmset -g custom`.
+    pmset -g custom | awk -v k="$1" '
+        /^AC Power:/ { ac = 1; next }
+        /^[^ ].*:$/  { ac = 0 }
+        ac && $1 == k { print $2 }'
+}
+
+configure_power() {
+    say "power (workers: awake on AC, display off after 10 min)"
+    local machine="$HOME/.config/workstation/machine"
+    if ! grep -qx 'worker=yes' "$machine" 2>/dev/null; then
+        ok "not a worker machine; power settings left alone"
+        return
+    fi
+    local pair key want args=()
+    for pair in $AC_POWER; do
+        key="${pair%%=*}"; want="${pair#*=}"
+        if [[ "$(ac_power_value "$key")" == "$want" ]]; then
+            ok "AC $key is $want"
+        else
+            args+=("$key" "$want")
+        fi
+    done
+    if (( ${#args[@]} )); then
+        sudo pmset -c "${args[@]}"
+        ok "set on AC: ${args[*]}"
+    fi
+
+    # Remote Login is a System Settings toggle (and may be managed by Jamf);
+    # turning it on from a script needs Full Disk Access, so only check it.
+    if nc -z -G 2 localhost 22 >/dev/null 2>&1; then
+        ok "Remote Login (SSH) is on"
+    else
+        warn "Remote Login is off: System Settings > General > Sharing > Remote Login"
+    fi
+}
+
 main() {
     [[ "$(uname -s)" == Darwin ]] || die "this is the macOS provisioner"
     install_clt
@@ -155,6 +214,7 @@ main() {
     install_bundle
     configure_docker
     configure_shell
+    configure_power
     if (( BUNDLE_FAILED )); then
         warn "brew bundle failed for some apps; scroll up for 'Error:'."
         warn "'Operation not permitted' on an app in /Applications is macOS App"

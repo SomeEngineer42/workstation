@@ -26,15 +26,24 @@
 # Usage:
 #   sudo debian/bootstrap.sh --disk /dev/disk/by-id/nvme-... --hostname box \
 #       --user matt [--fullname "Matt W"] [--data /dev/disk/by-id/ata-...:/data] \
-#       [--timezone America/Los_Angeles] [--swap 16G] [--worker yes|no] [--dry-run]
+#       [--timezone America/Los_Angeles] [--swap 16G] [--worker yes|no] \
+#       [--kernel stable|backports] [--kernel-args 'a=1 b=2'] [--dry-run]
 #   sudo debian/bootstrap.sh --plan FILE [--dry-run]
 #
 # A plan file holds the same settings, one key=value per line (disk,
 # hostname, user, fullname, data, suite, timezone, locale, keymap, swap,
-# worker; `data` may repeat). Options after --plan override it.
+# worker, kernel, kernel_args; `data` may repeat). Options after --plan
+# override it.
 #
 # worker=yes|no answers install.sh's "is this a worker machine?" (reached
 # over SSH: never sleeps on AC) ahead of time, so first login doesn't ask.
+#
+# kernel_args are added to every boot, through /etc/default/grub.d. An older
+# kernel silently ignores module options it doesn't know, so the install
+# warns if the newest installed kernel lacks one. kernel=backports installs
+# the backports kernel next to the stable one, so it is there from the first
+# boot (install.sh would otherwise add it at first login). Hardware that
+# needs either is listed in debian/hardware-quirks.md.
 
 set -euo pipefail
 
@@ -50,6 +59,7 @@ MIRROR=http://deb.debian.org/debian
 
 DISK="" HOSTNAME_="" USERNAME="" FULLNAME=""
 SUITE="" TIMEZONE="UTC" LOCALE="en_US.UTF-8" KEYMAP="us" SWAP="8G" WORKER=""
+KERNEL="stable" KERNEL_ARGS=""
 DATA=() DRY_RUN=0 ASSUME_YES=0
 
 usage() { sed -n '2,/^$/{s/^# \{0,1\}//;p}' "${BASH_SOURCE[0]}"; exit "${1:-0}"; }
@@ -68,6 +78,8 @@ set_opt() {
         keymap)    KEYMAP="$2" ;;
         swap)      SWAP="$2" ;;
         worker)    WORKER="$2" ;;
+        kernel)    KERNEL="$2" ;;
+        kernel_args) KERNEL_ARGS="$2" ;;
         *)         return 1 ;;
     esac
 }
@@ -100,6 +112,8 @@ parse_args() {
             --keymap)    KEYMAP="$2"; shift ;;
             --swap)      SWAP="$2"; shift ;;
             --worker)    WORKER="$2"; shift ;;
+            --kernel)    KERNEL="$2"; shift ;;
+            --kernel-args) KERNEL_ARGS="$2"; shift ;;
             --dry-run)   DRY_RUN=1 ;;
             --yes)       ASSUME_YES=1 ;;
             -h|--help)   usage 0 ;;
@@ -146,6 +160,9 @@ validate() {
     [[ "$HOSTNAME_" =~ ^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$ ]] || die "bad hostname: $HOSTNAME_"
     [[ "$SWAP" =~ ^(0|[0-9]+[MG])$ ]] || die "--swap must be 0 or like 8G / 512M"
     [[ "$WORKER" =~ ^(yes|no)?$ ]] || die "--worker must be yes or no"
+    [[ "$KERNEL" =~ ^(stable|backports)$ ]] || die "--kernel must be stable or backports"
+    # GRUB's config is a shell script, so no quotes, $ or other shell syntax.
+    [[ "$KERNEL_ARGS" =~ ^[a-zA-Z0-9\ _.,:=@/^+-]*$ ]] || die "unsupported character in kernel args: $KERNEL_ARGS"
     [[ -e "/usr/share/zoneinfo/$TIMEZONE" ]] || die "unknown timezone: $TIMEZONE"
     if [[ -z "$SUITE" ]]; then
         SUITE="$(. /etc/os-release && echo "${VERSION_CODENAME:-}")"
@@ -176,6 +193,7 @@ show_plan() {
     printf '  Debian %s, hostname %s, user %s, %s, %s, keymap %s, swap %s\n' \
         "$SUITE" "$HOSTNAME_" "$USERNAME" "$TIMEZONE" "$LOCALE" "$KEYMAP" "$SWAP"
     printf '  worker machine: %s\n' "${WORKER:-ask at first login}"
+    printf '  kernel: %s, extra arguments: %s\n' "$KERNEL" "${KERNEL_ARGS:-none}"
     printf '\n  %sERASE%s %s -> EFI 1G, /boot 2G, LUKS / (rest)\n' "$RED" "$RESET" "$DISK"
     lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL,MODEL "$DISK" | sed 's/^/    /'
     local spec
@@ -379,6 +397,44 @@ bind_mounts() {
 
 in_target() { chroot "$TARGET" /usr/bin/env DEBIAN_FRONTEND=noninteractive LC_ALL=C "$@"; }
 
+install_backports_kernel() {
+    # Same source file as install_backports in provision.sh, which then skips it.
+    say "backports kernel"
+    echo "deb $MIRROR $SUITE-backports main contrib non-free non-free-firmware" \
+        >"$TARGET/etc/apt/sources.list.d/$SUITE-backports.list"
+    in_target apt-get update -qq
+    in_target apt-get install -y -q -t "$SUITE-backports" linux-image-amd64 \
+        >>/var/log/bootstrap-apt.log 2>&1 \
+        || die "backports kernel install failed; see /var/log/bootstrap-apt.log"
+    ok "installed next to the stable kernel; GRUB boots the newest"
+}
+
+write_kernel_args() {
+    # Must run before update-grub.
+    [[ -n "$KERNEL_ARGS" ]] || return 0
+    install -d "$TARGET/etc/default/grub.d"
+    cat >"$TARGET/etc/default/grub.d/workstation.cfg" <<EOF
+# Written by debian/bootstrap.sh (kernel_args). Run update-grub after editing.
+GRUB_CMDLINE_LINUX="\$GRUB_CMDLINE_LINUX $KERNEL_ARGS"
+EOF
+    ok "kernel arguments: $KERNEL_ARGS"
+
+    # Kernels ignore unknown module options without failing, so check that
+    # the one GRUB will boot knows each <module>.<option>=.
+    local kver arg mod opt parms
+    kver="$(ls "$TARGET/lib/modules" | sort -V | tail -n1)"
+    for arg in $KERNEL_ARGS; do
+        [[ "$arg" =~ ^([a-zA-Z0-9_-]+)\.([a-zA-Z0-9_]+)(=|$) ]] || continue
+        mod="${BASH_REMATCH[1]}"; opt="${BASH_REMATCH[2]}"
+        parms="$(in_target modinfo -k "$kver" -F parm "$mod" 2>/dev/null)" || continue
+        if grep -q "^$opt:" <<<"$parms"; then
+            ok "kernel $kver supports $mod.$opt"
+        else
+            warn "kernel $kver has no $mod.$opt: IT WILL BE IGNORED (try kernel=backports)"
+        fi
+    done
+}
+
 install_system() {
     say "installing kernel, firmware, GNOME (the long part)"
     local pkgs=(
@@ -399,6 +455,7 @@ install_system() {
     in_target apt-get install -y -q "${pkgs[@]}" >/var/log/bootstrap-apt.log 2>&1 \
         || die "package install failed; see /var/log/bootstrap-apt.log"
     ok "packages installed"
+    if [[ "$KERNEL" == backports ]]; then install_backports_kernel; fi
 
     sed -i "s/^# *\($LOCALE \)/\1/" "$TARGET/etc/locale.gen"
     grep -q "^$LOCALE " "$TARGET/etc/locale.gen" || die "locale $LOCALE not in /etc/locale.gen"
@@ -407,6 +464,7 @@ install_system() {
     ok "locale $LOCALE"
 
     say "bootloader"
+    write_kernel_args
     in_target update-initramfs -u -k all >/dev/null
     in_target grub-install --target=x86_64-efi --efi-directory=/boot/efi \
         --bootloader-id=debian >/dev/null

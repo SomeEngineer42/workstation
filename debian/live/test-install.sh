@@ -85,6 +85,8 @@ user=tester
 fullname=Test User
 timezone=America/New_York
 swap=2G
+kernel=backports
+kernel_args=nvme.quirks=2646:5008:simple_suspend
 data=/dev/disk/by-id/$(byid VMSSD0001):/home
 data=/dev/disk/by-id/$(byid VMHDD0001):/data
 PLAN
@@ -126,7 +128,8 @@ timeout 3600 qemu-system-x86_64 \
     -serial "file:$T/console.log" -serial "file:$T/install.log" \
     -device virtio-vga -display none -monitor none || true
 
-if grep -aq "TEST-DRYRUN-RC=0" "$T/install.log" && grep -aq "TEST-INSTALL-RC=0" "$T/install.log"; then
+if grep -aq "TEST-DRYRUN-RC=0" "$T/install.log" && grep -aq "TEST-INSTALL-RC=0" "$T/install.log" \
+    && grep -aq "supports nvme.quirks" "$T/install.log"; then
     printf '\e[32mPASS\e[0m install finished. Boot it: debian/live/test-vm.sh --installed\n'
     echo "Disk passphrase: vm-test-passphrase   Login: tester / testpw"
 else

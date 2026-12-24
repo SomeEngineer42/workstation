@@ -31,6 +31,16 @@ spins, what is on it now, its stable `/dev/disk/by-id` name, SMART health,
 and the defaults baked into the stick (user, full name, timezone). If it
 says legacy BIOS, stop: the user must reboot and pick the stick's UEFI entry.
 
+Then read `debian/hardware-quirks.md` in this repo and look up every NVMe PCI
+id and the graphics hardware from the survey. When an entry matches, follow
+it: it can add required plan lines and change which disk gets the OS. Tell
+the user which entries matched. Don't skip this step: some of these faults
+only show up days later, as a machine that dies in its sleep.
+
+If the machine is a laptop, ask the user to keep it plugged in and the lid
+open until the install has finished and rebooted. The live system does not
+have the fixes the installed one gets.
+
 ## 2. Agree the layout
 
 Tell the user in a few lines what you found: the disks in plain words, and
@@ -54,10 +64,16 @@ Then recommend one layout with a reason per disk:
   EFI, /boot and an encrypted root with a swapfile.
 - A second fast disk suits `/home` (survives reinstalling the OS disk) or
   `/var/lib/docker` (image and build churn).
+- An entry in `debian/hardware-quirks.md` overrides the two rules above.
 - Spinning disks suit bulk storage at `/data`.
 - Swap: 8G normally, about RAM size for big builds. No hibernation.
 - A disk with a failing health check, or one the user wants to keep, is
   left out. Leaving a disk unused is fine.
+
+A locked LUKS disk hides what is on it, so ask; don't call it empty. One
+btrfs or LVM volume can also span several disks, and erasing any one of them
+can destroy all of it. If the disks hold an old install, get a clear yes that
+its backup exists off this machine and has been test-read.
 
 The script supports one ext4-on-LUKS filesystem per extra disk. If the user
 wants RAID, LVM across disks, btrfs or ZFS, say plainly that it doesn't do
@@ -80,6 +96,14 @@ data=/dev/disk/by-id/ata-...:/home
 data=/dev/disk/by-id/ata-...:/data
 ```
 
+Two more keys, only when `debian/hardware-quirks.md` or the user calls for
+them:
+
+- `kernel_args=` extra kernel arguments for every boot, space separated.
+- `kernel=backports` boots the backports kernel from the start. Without it
+  the first boot uses Debian's stable kernel, which silently ignores module
+  options that are newer than it is.
+
 Then check it, again with exactly this command:
 
 ```bash
@@ -87,13 +111,16 @@ sudo /opt/workstation/debian/bootstrap.sh --dry-run --plan /run/workstation/plan
 ```
 
 Fix whatever it rejects. Show the user the ERASE lines it prints and get a
-clear yes. If they change their mind, rewrite the plan and dry-run again.
+clear yes. If a quirk matched, also check that the printed `kernel:` line has
+its settings. If they change their mind, rewrite the plan and dry-run again.
 
 ## 4. Hand over
 
 Tell the user: "The plan is saved. Type /exit and the install starts. You
 will be asked to type ERASE, then a disk passphrase and your password; after
-that it runs by itself for 10 to 30 minutes and offers to reboot." Then stop.
+that it runs by itself for 10 to 30 minutes and offers to reboot." If a quirk
+matched, also give them its "after the first boot" check, since this session
+won't be there. Then stop.
 Do not run bootstrap.sh without `--dry-run` yourself and never pass `--yes`.
 
 If you were started after a failed install, read the end of

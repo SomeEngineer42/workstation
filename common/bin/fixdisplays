@@ -14,8 +14,9 @@
 
 Rules:
   - Any external present -> disable the builtin (eDP), enable each external at
-    its highest (width*height, refresh) mode, side by side left-to-right by
-    connector name. First external is primary.
+    its native resolution (largest at the preferred mode's aspect ratio) and
+    highest refresh (capped per ~/.config/fixdisplays/max-refresh), side by side
+    left-to-right by connector name. First external is primary.
   - No external -> enable the builtin at its best mode.
 
 Safety:
@@ -58,6 +59,8 @@ CONFIRM_WINDOW_SEC = 3600
 MAX_APPLIES = 6
 APPLY_WINDOW_SEC = 600
 HISTORY_PATH = os.path.expanduser("~/.cache/fixdisplays/history.json")
+# Optional, per machine, not installed by install.sh. See load_max_refresh().
+MAX_REFRESH_PATH = os.path.expanduser("~/.config/fixdisplays/max-refresh")
 
 POWER_SAVE_ON = 0
 
@@ -101,31 +104,61 @@ def get_current_state(p):
     ).unpack()
 
 
-def best_mode(modes):
+def load_max_refresh():
+    """Per-machine refresh caps: {product: max_hz}. Missing file -> no caps.
+
+    File format, one monitor per line: `<EDID product> <max Hz>`, `#` comments.
+    For links that list modes they can't carry (e.g. an HDMI cable that fails
+    HDMI 2.1 FRL training, so 120/144 Hz blanks the screen and re-hotplugs).
+    """
+    caps = {}
+    try:
+        with open(MAX_REFRESH_PATH) as f:
+            for line in f:
+                parts = line.split("#", 1)[0].split()
+                if len(parts) == 2:
+                    try:
+                        caps[parts[0]] = float(parts[1])
+                    except ValueError:
+                        print(f"fixdisplays: bad line in {MAX_REFRESH_PATH}: "
+                              f"{line.strip()}", file=sys.stderr)
+    except OSError:
+        pass
+    return caps
+
+
+def best_mode(modes, max_refresh=None):
     """Pick the panel's native resolution, then the highest refresh within it.
 
     mode tuple: (id, w, h, refresh, preferred_scale, supported_scales, props)
-    The mode marked `is-preferred` is the EDID-declared native mode. Picking
-    max(w*h) alone is wrong on ultrawides: a 3840x2160 mode has more pixels
-    than a native 5120x1440 but isn't what the panel actually is.
+    Native = the largest mode with the same aspect ratio as the `is-preferred`
+    mode. The preferred mode alone isn't enough: the Odyssey Neo G9 prefers
+    3840x1080 over HDMI though it's a 5120x1440 panel. Plain max(w*h) is wrong
+    too: a 3840x2160 mode has more pixels than a native 5120x1440.
+    Modes above `max_refresh` are skipped (unless that leaves nothing).
     """
-    preferred = next(
-        ((m[1], m[2]) for m in modes if m[6].get("is-preferred")),
-        None,
-    )
+    # Read the preferred mode before capping: it may itself be over the cap.
+    preferred = next((m for m in modes if m[6].get("is-preferred")), None)
+    if max_refresh is not None:
+        # 0.5 Hz slack: "60" must still allow 59.98/60.02.
+        capped = [m for m in modes if m[3] <= max_refresh + 0.5]
+        modes = capped or modes
     if preferred is not None:
-        candidates = [m for m in modes if (m[1], m[2]) == preferred]
+        aspect = preferred[1] / preferred[2]
+        same = [m for m in modes if abs(m[1] / m[2] - aspect) <= 0.01 * aspect]
     else:
-        max_pixels = max(m[1] * m[2] for m in modes)
-        candidates = [m for m in modes if m[1] * m[2] == max_pixels]
+        same = modes
+    max_pixels = max(m[1] * m[2] for m in same)
+    candidates = [m for m in same if m[1] * m[2] == max_pixels]
     return max(candidates, key=lambda m: m[3])
 
 
 def build_plan(monitors):
+    caps = load_max_refresh()
     externals, builtin = [], None
     for (spec, modes, mprops) in monitors:
-        connector = spec[0]
-        entry = (connector, modes)
+        connector, product = spec[0], spec[2]
+        entry = (connector, modes, caps.get(product))
         if mprops.get("is-builtin"):
             builtin = entry
         else:
@@ -136,8 +169,8 @@ def build_plan(monitors):
     if externals:
         externals.sort(key=lambda e: e[0])
         x = 0
-        for i, (connector, modes) in enumerate(externals):
-            m = best_mode(modes)
+        for i, (connector, modes, cap) in enumerate(externals):
+            m = best_mode(modes, cap)
             mode_id, w, h, refresh = m[0], m[1], m[2], m[3]
             primary = (i == 0)
             logicals.append((x, 0, 1.0, 0, primary, [(connector, mode_id, {})]))
@@ -149,8 +182,8 @@ def build_plan(monitors):
         if builtin:
             log_lines.append(f"disable {builtin[0]} (builtin)")
     elif builtin:
-        connector, modes = builtin
-        m = best_mode(modes)
+        connector, modes, cap = builtin
+        m = best_mode(modes, cap)
         mode_id, w, h, refresh = m[0], m[1], m[2], m[3]
         logicals.append((0, 0, 1.0, 0, True, [(connector, mode_id, {})]))
         log_lines.append(

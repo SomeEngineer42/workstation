@@ -197,6 +197,9 @@ What `bootstrap.sh` installs:
 - GNOME, firmware, NetworkManager and OpenSSH. This repo is copied to
   `~/dev/github.com/<org>/<repo>` with an autostart entry for
   `debian/firstrun.sh`.
+- Optionally `--kernel-args` for every boot, and `--kernel backports` to have
+  that kernel from the first boot. [debian/hardware-quirks.md](debian/hardware-quirks.md)
+  lists hardware that needs them; Claude checks it against the survey.
 - UEFI only. RAID, LVM, btrfs and ZFS are not supported; set those disks up
   after install.
 

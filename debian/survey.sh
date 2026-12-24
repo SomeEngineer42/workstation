@@ -12,6 +12,7 @@ section "firmware"
 if [[ -d /sys/firmware/efi ]]; then echo "UEFI"; else echo "legacy BIOS (bootstrap.sh needs UEFI)"; fi
 if command -v mokutil >/dev/null; then mokutil --sb-state 2>/dev/null; fi
 cat /sys/class/dmi/id/sys_vendor /sys/class/dmi/id/product_name 2>/dev/null | paste -sd' '
+echo "running kernel $(uname -r)"
 
 section "cpu and memory"
 lscpu | grep -E '^(Model name|CPU\(s\)|Thread|Core)' | sed 's/  */ /g'
@@ -19,6 +20,14 @@ free -h | sed -n '1,2p'
 
 section "disks (ROTA 1 = spinning, TRAN = bus, RM 1 = removable)"
 lsblk -dno NAME,SIZE,ROTA,RM,TRAN,MODEL,SERIAL -e 7,11
+
+section "NVMe PCI ids (look these up in debian/hardware-quirks.md)"
+for c in /sys/class/nvme/nvme*; do
+    [[ -e "$c/device/vendor" ]] || continue
+    ven="$(cat "$c/device/vendor")"; dev="$(cat "$c/device/device")"
+    printf '%-6s %s:%s  %s  firmware %s\n' "$(basename "$c")" "${ven#0x}" "${dev#0x}" \
+        "$(xargs <"$c/model")" "$(xargs <"$c/firmware_rev")"
+done
 
 section "live USB (never a target)"
 src="$(findmnt -no SOURCE /run/live/medium 2>/dev/null || true)"
@@ -53,7 +62,7 @@ fi
 
 section "network and graphics"
 ip -br link | grep -v '^lo '
-if command -v lspci >/dev/null; then lspci | grep -Ei 'vga|3d|display|network|ethernet'; fi
+if command -v lspci >/dev/null; then lspci -nn | grep -Ei 'vga|3d|display|network|ethernet'; fi
 
 section "defaults baked into the live image"
 cat /etc/workstation/defaults 2>/dev/null || echo "none"

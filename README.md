@@ -291,8 +291,10 @@ the note (default `~/Documents/Obsidian Vault/Ongoing projects.md`).
 ## What `fixdisplays` does
 
 - Any external monitor present → disable the builtin panel (eDP), enable each
-  external at its EDID-preferred (native) resolution and highest refresh,
-  laid out left-to-right by connector name. First external is primary.
+  external at its native resolution and highest refresh, laid out
+  left-to-right by connector name. First external is primary. Native = the
+  largest mode with the EDID-preferred mode's aspect ratio (the Odyssey Neo G9
+  prefers 3840x1080 over HDMI, though the panel is 5120x1440).
 - No external → enable the builtin at its best mode.
 - Idempotent. First application of a target uses Mutter's `TEMPORARY` method
   (no prompt). Repeating the same target within `CONFIRM_WINDOW_SEC` uses
@@ -308,6 +310,12 @@ the note (default `~/Documents/Obsidian Vault/Ongoing projects.md`).
   `fixdisplays --force` overrides the lock check and the breaker.
 
 State: `~/.cache/fixdisplays/history.json` (auto-trimmed).
+
+Optional, per machine (not installed): `~/.config/fixdisplays/max-refresh`,
+one `<EDID product> <max Hz>` per line, `#` comments. Use it when a link lists
+modes it can't carry, e.g. an HDMI cable that fails HDMI 2.1 FRL training
+(`HDMI FRL link training failed` in `journalctl -k`): 120/144 Hz then blanks
+the screen and re-hotplugs. Product names are in `~/.config/monitors.xml`.
 
 ## What `fixaudio` does
 

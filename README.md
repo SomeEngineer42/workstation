@@ -272,7 +272,7 @@ tools --versions
 - It sees the current repo at its real path, plus `~/.aws`, `~/.ssh`,
   `~/.config/gh`, your git config and the SSH agent, so logins are shared with
   the host. It never mounts all of `~`. Anything else written is discarded.
-- `gh` logins the host keeps in its keyring aren't visible inside. Run
+- Without an identity (below), `gh` logins the host keeps in its keyring aren't visible inside. Run
   `tools gh auth login` once; that stores the token in plain text in
   `~/.config/gh/hosts.yml`.
 - On a Mac, the browser can't reach the container to finish a login: use
@@ -281,6 +281,33 @@ tools --versions
 - `--docker` adds the host's Docker socket, which amounts to root on the host,
   for things like `tools --docker devcontainer up --workspace-folder .`.
 - Project tools such as the CDK stay in each project's `package.json`.
+
+### More than one GitHub or AWS account
+
+Put a name in a `.tools-identity` file in any folder, and everything below it
+uses that identity's own logins. The nearest file going up wins, so one in `~`
+is the default:
+
+```sh
+echo personal > ~/.tools-identity
+echo business > ~/dev/github.com/my-business/.tools-identity
+
+cd ~/dev/github.com/my-business/some-repo
+tools --identity          # business (from ...)
+tools gh auth login       # signs in for business only
+```
+
+- Each identity lives in `~/.config/tools/<name>/`: `gh/` and `aws/` are
+  mounted over `~/.config/gh` and `~/.aws`, so each has its own active `gh`
+  account and its own `default` AWS profile. An optional `env` file adds
+  `KEY=value` lines.
+- `gh` tokens are stored there in plain text, readable only by you.
+- A `.tools-identity` inside a repo is ignored, so a cloned repo can't choose
+  which logins it gets. `AWS_PROFILE`, `GH_TOKEN` and AWS keys set in your shell
+  are ignored too, because they would override the identity.
+- Only `tools` reads this. The host's own `gh` and `aws`, and devcontainers that
+  mount `~/.aws`, still use the host's logins. Git's name, email and key come
+  from your git config (`includeIf`).
 
 To add a tool, edit [containers/tools/Dockerfile](containers/tools/Dockerfile)
 and try it before pushing:

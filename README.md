@@ -98,7 +98,8 @@ debian/                apt-based hosts
                        Claude Desktop, Chrome, Beyond Compare, apt/journal caps,
                        login screen stays awake on AC
   bootstrap.sh         installs Debian from a live USB: LUKS root, optional
-                       encrypted data disks, GNOME; first login runs install.sh
+                       encrypted data disks or btrfs pool, GNOME; first login
+                       runs install.sh
   firstrun.sh          first-login terminal: install.sh, then update
   survey.sh            read-only hardware report: disks, health, stable names
   live/build.sh        builds the workstation live USB image (live-build)
@@ -150,8 +151,9 @@ sudo debian/live/write-usb.sh /dev/sdX   # erases the stick
 
 After changing `bootstrap.sh`, `debian/live/test-install.sh` runs a real
 install in a virtual machine with three blank disks, with nobody at the
-keyboard, and `debian/live/test-vm.sh --installed` boots the result. It
-tests your working tree, so no image rebuild is needed.
+keyboard (add `--pool` to test the btrfs pool), and
+`debian/live/test-vm.sh --installed` boots the result. It tests your working
+tree, so no image rebuild is needed.
 
 On the new machine:
 
@@ -194,14 +196,20 @@ What `bootstrap.sh` installs:
 - Each `--data DISK:/mount` is one LUKS2 + ext4 partition, unlocked at boot
   by a key file on the encrypted root. The disk passphrase also opens it.
   They are `nofail`: with one missing, the system still boots without it.
+- Each `--pool DISK` joins `/` in one btrfs filesystem, so `/` and `/home`
+  share the space of the OS disk and every pool disk. All are LUKS2, opened
+  by one passphrase prompt. **Losing any one of these disks loses all of `/`
+  and `/home`**: files are stored once, only metadata is mirrored. Swap is
+  compressed RAM (zram, up to `--swap`) instead of a swapfile. Works together
+  with `--data` for other disks, except at `/home`.
 - GNOME, firmware, NetworkManager and OpenSSH. This repo is copied to
   `~/dev/github.com/<org>/<repo>` with an autostart entry for
   `debian/firstrun.sh`.
 - Optionally `--kernel-args` for every boot, and `--kernel backports` to have
   that kernel from the first boot. [debian/hardware-quirks.md](debian/hardware-quirks.md)
   lists hardware that needs them; Claude checks it against the survey.
-- UEFI only. RAID, LVM, btrfs and ZFS are not supported; set those disks up
-  after install.
+- UEFI only. RAID, LVM, ZFS and other btrfs layouts are not supported; set
+  those disks up after install.
 
 ## Install
 

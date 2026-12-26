@@ -131,6 +131,7 @@ cryptsetup
 gdisk
 dosfstools
 e2fsprogs
+btrfs-progs
 parted
 smartmontools
 nvme-cli

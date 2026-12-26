@@ -79,6 +79,8 @@ edit_plan() {
             cat /etc/workstation/defaults 2>/dev/null
             echo "swap=8G"
             echo "#data=/dev/disk/by-id/...:/data"
+            echo "# pool= joins a disk to / and /home as one btrfs pool; losing either disk loses both"
+            echo "#pool=/dev/disk/by-id/..."
         } >"$PLAN"
     fi
     nano "$PLAN"

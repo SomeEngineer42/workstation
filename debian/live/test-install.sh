@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # End-to-end test of debian/bootstrap.sh: boot the live image in QEMU/KVM
 # and run a real, unattended install onto three blank virtual disks (NVMe
-# as the OS disk, an SSD as /home, a spinning disk as /data). Needs no root
+# as the OS disk, an SSD as /home, a spinning disk as /data). With --pool the
+# SSD joins the NVMe in a btrfs pool instead. Needs no root
 # and nobody at the keyboard; takes about 10 minutes.
 #
 # The files in your working tree are laid over the image's copy of the repo
@@ -17,7 +18,7 @@
 #   debian/live/test-vm.sh --installed
 # Disk passphrase: vm-test-passphrase   Login: tester / testpw
 #
-# Usage: debian/live/test-install.sh [--iso FILE]
+# Usage: debian/live/test-install.sh [--pool] [--iso FILE]
 
 set -euo pipefail
 
@@ -28,11 +29,14 @@ T="$VM_DIR/test"
 OVMF_CODE=/usr/share/OVMF/OVMF_CODE_4M.fd
 OVMF_VARS=/usr/share/OVMF/OVMF_VARS_4M.fd
 
+SSD_LINE='data=/dev/disk/by-id/$(byid VMSSD0001):/home'
+
 die() { printf '\e[31merror\e[0m %s\n' "$1" >&2; exit 1; }
 
 while (( $# )); do
     case "$1" in
         --iso)     ISO="$2"; shift ;;
+        --pool)    SSD_LINE='pool=/dev/disk/by-id/$(byid VMSSD0001)' ;;
         -h|--help) sed -n '2,/^$/{s/^# \{0,1\}//;p}' "${BASH_SOURCE[0]}"; exit 0 ;;
         *)         die "unknown argument: $1" ;;
     esac
@@ -87,7 +91,7 @@ timezone=America/New_York
 swap=2G
 kernel=backports
 kernel_args=nvme.quirks=2646:5008:simple_suspend
-data=/dev/disk/by-id/$(byid VMSSD0001):/home
+@SSD_LINE@
 data=/dev/disk/by-id/$(byid VMHDD0001):/data
 PLAN
 "$R/debian/bootstrap.sh" --dry-run --plan /run/workstation/plan
@@ -104,6 +108,8 @@ echo "TEST-END"
 sync
 systemctl poweroff
 EOF
+
+sed -i "s|@SSD_LINE@|$SSD_LINE|" "$T/in-vm.sh"
 
 echo "Installing in a VM; this takes about 10 minutes. Log: $T/install.log"
 timeout 3600 qemu-system-x86_64 \

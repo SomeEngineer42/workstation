@@ -17,6 +17,13 @@
 # dies. Mounts under /data or /home/<user> are chowned to the user. Data
 # disks are `nofail`: if one is missing the system still boots, without it.
 #
+# Each --pool DISK joins the OS disk's root in one btrfs filesystem, so / and
+# /home (subvolumes @ and @home) share the space of all those disks. Every
+# member is LUKS2 with the same passphrase, asked for once at boot. Files are
+# stored once and only metadata is mirrored: LOSING ANY ONE OF THESE DISKS
+# LOSES THE WHOLE POOL. Swap is then compressed RAM (zram), since btrfs swap
+# files don't suit a filesystem on several disks. Without --pool, / is ext4.
+#
 # Asks for the disk passphrase and the user's password up front, then runs
 # unattended. Installs the GNOME desktop, firmware, NetworkManager, OpenSSH,
 # and GRUB with shim (Secure Boot works). Copies this repo into the user's
@@ -26,14 +33,15 @@
 # Usage:
 #   sudo debian/bootstrap.sh --disk /dev/disk/by-id/nvme-... --hostname box \
 #       --user matt [--fullname "Matt W"] [--data /dev/disk/by-id/ata-...:/data] \
-#       [--timezone America/Los_Angeles] [--swap 16G] [--worker yes|no] \
-#       [--kernel stable|backports] [--kernel-args 'a=1 b=2'] [--dry-run]
+#       [--pool /dev/disk/by-id/nvme-...] [--timezone America/Los_Angeles] \
+#       [--swap 16G] [--worker yes|no] [--kernel stable|backports] \
+#       [--kernel-args 'a=1 b=2'] [--dry-run]
 #   sudo debian/bootstrap.sh --plan FILE [--dry-run]
 #
 # A plan file holds the same settings, one key=value per line (disk,
-# hostname, user, fullname, data, suite, timezone, locale, keymap, swap,
-# worker, kernel, kernel_args; `data` may repeat). Options after --plan
-# override it.
+# hostname, user, fullname, data, pool, suite, timezone, locale, keymap, swap,
+# worker, kernel, kernel_args; `data` and `pool` may repeat). Options after
+# --plan override it.
 #
 # worker=yes|no answers install.sh's "is this a worker machine?" (reached
 # over SSH: never sleeps on AC) ahead of time, so first login doesn't ask.
@@ -56,11 +64,12 @@ die()  { printf '%serror%s %s\n' "$RED" "$RESET" "$1" >&2; exit 1; }
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TARGET=/mnt/target
 MIRROR=http://deb.debian.org/debian
+BTRFS_OPTS=noatime,compress=zstd:1
 
 DISK="" HOSTNAME_="" USERNAME="" FULLNAME=""
 SUITE="" TIMEZONE="UTC" LOCALE="en_US.UTF-8" KEYMAP="us" SWAP="8G" WORKER=""
 KERNEL="stable" KERNEL_ARGS=""
-DATA=() DRY_RUN=0 ASSUME_YES=0
+DATA=() POOL=() DRY_RUN=0 ASSUME_YES=0
 
 usage() { sed -n '2,/^$/{s/^# \{0,1\}//;p}' "${BASH_SOURCE[0]}"; exit "${1:-0}"; }
 
@@ -72,6 +81,7 @@ set_opt() {
         user)      USERNAME="$2" ;;
         fullname)  FULLNAME="$2" ;;
         data)      DATA+=("$2") ;;
+        pool)      POOL+=("$2") ;;
         suite)     SUITE="$2" ;;
         timezone)  TIMEZONE="$2" ;;
         locale)    LOCALE="$2" ;;
@@ -106,6 +116,7 @@ parse_args() {
             --user)      USERNAME="$2"; shift ;;
             --fullname)  FULLNAME="$2"; shift ;;
             --data)      DATA+=("$2"); shift ;;
+            --pool)      POOL+=("$2"); shift ;;
             --suite)     SUITE="$2"; shift ;;
             --timezone)  TIMEZONE="$2"; shift ;;
             --locale)    LOCALE="$2"; shift ;;
@@ -128,6 +139,9 @@ part() { [[ "$1" =~ [0-9]$ ]] && echo "${1}p$2" || echo "$1$2"; }
 
 # mapper name for a data mount: /var/lib/docker -> crypt-var-lib-docker
 crypt_name() { local m="${1#/}"; echo "crypt-${m//\//-}"; }
+
+# mapper name for the n-th --pool disk (from 0): cryptpool1, cryptpool2, ...
+pool_name() { echo "cryptpool$(( $1 + 1 ))"; }
 
 live_medium_disk() {
     local src
@@ -172,13 +186,25 @@ validate() {
     DISK="$(readlink -f "$DISK")"
     check_disk "$DISK"
 
-    local seen=("$DISK") spec dev mnt s
+    local seen=("$DISK") spec dev mnt s i
+    for i in "${!POOL[@]}"; do
+        dev="$(readlink -f "${POOL[$i]}")"
+        check_disk "$dev"
+        for s in "${seen[@]}"; do
+            if [[ "$s" == "$dev" ]]; then die "$dev is used twice"; fi
+        done
+        seen+=("$dev")
+        POOL[$i]="$dev"
+    done
     for i in "${!DATA[@]}"; do
         spec="${DATA[$i]}"
         [[ "$spec" == *:/* ]] || die "--data must be DISK:/mount, got $spec"
         dev="$(readlink -f "${spec%%:*}")"; mnt="${spec#*:}"
         [[ "$mnt" =~ ^/[a-zA-Z0-9/_.-]+$ && "$mnt" != / && "$mnt" != /boot* ]] \
             || die "bad mount point for $dev: $mnt"
+        if (( ${#POOL[@]} )) && [[ "${mnt%/}" == /home ]]; then
+            die "with --pool, /home is part of the pool; it can't also be a --data disk"
+        fi
         check_disk "$dev"
         for s in "${seen[@]}"; do
             if [[ "$s" == "$dev" ]]; then die "$dev is used twice"; fi
@@ -194,9 +220,18 @@ show_plan() {
         "$SUITE" "$HOSTNAME_" "$USERNAME" "$TIMEZONE" "$LOCALE" "$KEYMAP" "$SWAP"
     printf '  worker machine: %s\n' "${WORKER:-ask at first login}"
     printf '  kernel: %s, extra arguments: %s\n' "$KERNEL" "${KERNEL_ARGS:-none}"
-    printf '\n  %sERASE%s %s -> EFI 1G, /boot 2G, LUKS / (rest)\n' "$RED" "$RESET" "$DISK"
+    local rest="LUKS / (rest)" spec dev
+    if (( ${#POOL[@]} )); then rest="LUKS btrfs pool: / and /home (rest)"; fi
+    printf '\n  %sERASE%s %s -> EFI 1G, /boot 2G, %s\n' "$RED" "$RESET" "$DISK" "$rest"
     lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL,MODEL "$DISK" | sed 's/^/    /'
-    local spec
+    for dev in "${POOL[@]}"; do
+        printf '\n  %sERASE%s %s -> LUKS btrfs pool: / and /home\n' "$RED" "$RESET" "$dev"
+        lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL,MODEL "$dev" | sed 's/^/    /'
+    done
+    if (( ${#POOL[@]} )); then
+        echo
+        warn "the pool stores files once: losing any one of its $(( ${#POOL[@]} + 1 )) disks loses all of / and /home"
+    fi
     for spec in "${DATA[@]}"; do
         printf '\n  %sERASE%s %s -> LUKS %s\n' "$RED" "$RESET" "${spec%%:*}" "${spec#*:}"
         lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL,MODEL "${spec%%:*}" | sed 's/^/    /'
@@ -226,7 +261,9 @@ read_secret() {
 live_deps() {
     say "live system tools"
     local need=() p
-    for p in debootstrap cryptsetup gdisk dosfstools e2fsprogs; do
+    local pkgs=(debootstrap cryptsetup gdisk dosfstools e2fsprogs)
+    if (( ${#POOL[@]} )); then pkgs+=(btrfs-progs); fi
+    for p in "${pkgs[@]}"; do
         dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed" || need+=("$p")
     done
     if (( ${#need[@]} )); then
@@ -269,14 +306,47 @@ setup_os_disk() {
 
     mkfs.vfat -F32 -n EFI "$ESP" >/dev/null
     mkfs.ext4 -qF -L boot "$BOOT"
-    mkfs.ext4 -qF -L root /dev/mapper/cryptroot
+    mkdir -p "$TARGET"
+    if (( ${#POOL[@]} )); then
+        setup_pool
+    else
+        mkfs.ext4 -qF -L root /dev/mapper/cryptroot
+        mount /dev/mapper/cryptroot "$TARGET"
+    fi
     ok "filesystems created"
 
-    mkdir -p "$TARGET"
-    mount /dev/mapper/cryptroot "$TARGET"
     mkdir -p "$TARGET/boot"; mount "$BOOT" "$TARGET/boot"
     mkdir -p "$TARGET/boot/efi"; mount "$ESP" "$TARGET/boot/efi"
     ok "mounted at $TARGET"
+}
+
+setup_pool() {
+    # One btrfs filesystem over cryptroot and every --pool disk, mounted at
+    # $TARGET with @ as / and @home as /home.
+    local i dev name luks members=(/dev/mapper/cryptroot)
+    for i in "${!POOL[@]}"; do
+        dev="${POOL[$i]}"; name="$(pool_name "$i")"
+        say "pool disk $dev"
+        wipe "$dev"
+        sgdisk -n1:0:0 -t1:8309 -c1:"$name" "$dev" >/dev/null
+        settle "$dev"
+        luks="$(part "$dev" 1)"
+        printf '%s' "$PASSPHRASE" | cryptsetup luksFormat --type luks2 --batch-mode --key-file=- "$luks"
+        printf '%s' "$PASSPHRASE" | cryptsetup open --key-file=- "$luks" "$name"
+        OPENED+=("$name")
+        members+=("/dev/mapper/$name")
+        ok "opened /dev/mapper/$name"
+    done
+    mkfs.btrfs -qf -L root -d single -m raid1 "${members[@]}"
+    udevadm settle
+    mount /dev/mapper/cryptroot "$TARGET"
+    btrfs subvolume create "$TARGET/@" >/dev/null
+    btrfs subvolume create "$TARGET/@home" >/dev/null
+    umount "$TARGET"
+    mount -o "$BTRFS_OPTS,subvol=@" /dev/mapper/cryptroot "$TARGET"
+    mkdir -p "$TARGET/home"
+    mount -o "$BTRFS_OPTS,subvol=@home" /dev/mapper/cryptroot "$TARGET/home"
+    ok "btrfs pool over ${#members[@]} disks"
 }
 
 run_debootstrap() {
@@ -344,10 +414,15 @@ EOF
 
     {
         echo "# <file system> <mount point> <type> <options> <dump> <pass>"
-        echo "UUID=$(uuid /dev/mapper/cryptroot) / ext4 errors=remount-ro 0 1"
+        if (( ${#POOL[@]} )); then
+            echo "UUID=$(uuid /dev/mapper/cryptroot) / btrfs $BTRFS_OPTS,subvol=@ 0 0"
+            echo "UUID=$(uuid /dev/mapper/cryptroot) /home btrfs $BTRFS_OPTS,subvol=@home 0 0"
+        else
+            echo "UUID=$(uuid /dev/mapper/cryptroot) / ext4 errors=remount-ro 0 1"
+        fi
         echo "UUID=$(uuid "$BOOT") /boot ext4 defaults 0 2"
         echo "UUID=$(uuid "$ESP") /boot/efi vfat umask=0077 0 1"
-        if [[ "$SWAP" != 0 ]]; then echo "/swapfile none swap sw 0 0"; fi
+        if [[ "$SWAP" != 0 ]] && ! (( ${#POOL[@]} )); then echo "/swapfile none swap sw 0 0"; fi
         local spec mnt name
         for spec in "${DATA[@]}"; do
             mnt="${spec#*:}"; name="$(crypt_name "$mnt")"
@@ -357,8 +432,20 @@ EOF
 
     {
         echo "# <target name> <source device> <key file> <options>"
-        echo "cryptroot UUID=$(uuid "$LUKS") none luks,discard"
-        local spec dev mnt name
+        local spec dev mnt name i
+        if (( ${#POOL[@]} )); then
+            # The initramfs has to open every member before it can mount /.
+            # The same third field on each line makes decrypt_keyctl ask once.
+            # x-initrd.attach: without it systemd tries to close the members
+            # at shutdown while / is still on them, and can hang there.
+            local opts="pool luks,discard,initramfs,x-initrd.attach,keyscript=decrypt_keyctl"
+            echo "cryptroot UUID=$(uuid "$LUKS") $opts"
+            for i in "${!POOL[@]}"; do
+                echo "$(pool_name "$i") UUID=$(uuid "$(part "${POOL[$i]}" 1)") $opts"
+            done
+        else
+            echo "cryptroot UUID=$(uuid "$LUKS") none luks,discard"
+        fi
         for spec in "${DATA[@]}"; do
             dev="${spec%%:*}"; mnt="${spec#*:}"; name="$(crypt_name "$mnt")"
             echo "$name UUID=$(uuid "$(part "$dev" 1)") /etc/cryptsetup-keys.d/$name.key luks,discard,nofail"
@@ -366,7 +453,17 @@ EOF
     } >"$TARGET/etc/crypttab"
     chmod 0600 "$TARGET/etc/crypttab"
 
-    if [[ "$SWAP" != 0 ]]; then
+    if (( ${#POOL[@]} )); then
+        # Written even for --swap 0, to override the package's default.
+        local mib="${SWAP%[MG]}"
+        if [[ "$SWAP" == *G ]]; then mib=$(( mib * 1024 )); fi
+        if [[ "$SWAP" == 0 ]]; then
+            echo "# no swap (--swap 0)" >"$TARGET/etc/systemd/zram-generator.conf"
+        else
+            printf '[zram0]\nzram-size = min(ram / 2, %s)\n' "$mib" \
+                >"$TARGET/etc/systemd/zram-generator.conf"
+        fi
+    elif [[ "$SWAP" != 0 ]]; then
         fallocate -l "$SWAP" "$TARGET/swapfile"
         chmod 0600 "$TARGET/swapfile"
         mkswap -q "$TARGET/swapfile"
@@ -446,6 +543,10 @@ install_system() {
         network-manager openssh-server task-gnome-desktop gnome-terminal
         git curl ca-certificates
     )
+    if (( ${#POOL[@]} )); then
+        # keyutils: keyctl, for decrypt_keyctl in the initramfs.
+        pkgs+=(btrfs-progs keyutils systemd-zram-generator)
+    fi
     in_target apt-get update -qq
     # Debian 13 split the boot-time unlocking of crypttab entries (the data
     # disks) out of systemd; older releases have it built in.
@@ -472,7 +573,7 @@ install_system() {
     in_target grub-install --target=x86_64-efi --efi-directory=/boot/efi \
         --removable --no-nvram >/dev/null
     in_target update-grub >/dev/null 2>&1
-    ok "GRUB (shim) installed, initramfs unlocks cryptroot"
+    ok "GRUB (shim) installed, initramfs unlocks /"
 }
 
 repo_dest() {

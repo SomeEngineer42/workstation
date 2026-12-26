@@ -32,6 +32,16 @@ leave it out. In the FX516PM the other drive is an SK hynix HFM512GD3JX013N
 is still exposed if the fix ever misses, so recommend backups, and say that
 leaving it out is the safest choice if the other disk is big enough.
 
+**Btrfs pool (`pool=`):** advise against putting this drive in one. The pool
+holds the OS, so one bad resume can take down the whole system. If the user
+wants it anyway, keep both plan lines above and turn sleep off after the
+first boot. That also stops the lid from suspending the laptop:
+
+```sh
+sudo systemctl mask sleep.target suspend.target hibernate.target \
+    hybrid-sleep.target suspend-then-hibernate.target
+```
+
 **After the first boot, before the first sleep:**
 
 ```sh

@@ -75,9 +75,16 @@ btrfs or LVM volume can also span several disks, and erasing any one of them
 can destroy all of it. If the disks hold an old install, get a clear yes that
 its backup exists off this machine and has been test-read.
 
-The script supports one ext4-on-LUKS filesystem per extra disk. If the user
-wants RAID, LVM across disks, btrfs or ZFS, say plainly that it doesn't do
-that: install on the OS disk alone and set those disks up after first boot.
+By default each extra disk is its own ext4-on-LUKS filesystem (`data=`). If
+the user wants `/` and `/home` spread over several disks as one space, use
+`pool=` for the extra disks: one encrypted btrfs filesystem across them and
+the OS disk. Don't suggest it yourself. Before planning it, tell them that
+losing any one of those disks loses all of `/` and `/home`, and get a yes to
+that. Pool only SSDs or NVMe disks, never a spinning or failing one, and swap
+becomes compressed RAM. `/home` can't also be a `data=` disk.
+
+If the user wants RAID, LVM across disks, mirrored btrfs or ZFS, say plainly
+that it doesn't do that: install on the OS disk alone and set those disks up after first boot.
 
 ## 3. Save the plan and dry-run it
 
@@ -95,6 +102,9 @@ worker=yes
 data=/dev/disk/by-id/ata-...:/home
 data=/dev/disk/by-id/ata-...:/data
 ```
+
+For a btrfs pool, add `pool=/dev/disk/by-id/...` for each disk that joins
+the OS disk; it may repeat.
 
 Two more keys, only when `debian/hardware-quirks.md` or the user calls for
 them:

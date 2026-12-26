@@ -261,6 +261,8 @@ main_macos() {
     # the bash-only `ongoing`) have no macOS counterpart and are skipped.
     say "installing macos scripts into $BIN_DST"
     install_dir "$REPO_DIR/macos/bin" "$BIN_DST"
+    # The rest of common/bin is Linux-only.
+    install_file "$REPO_DIR/common/bin/tools" "$BIN_DST/tools"
 
     printf '\n%sDone.%s Open a new terminal so %s%s%s is on your PATH, then run %supdate%s.\n' \
         "$BOLD" "$RESET" "$DIM" "$BIN_DST" "$RESET" "$BOLD" "$RESET"

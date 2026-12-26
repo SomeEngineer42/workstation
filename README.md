@@ -60,7 +60,7 @@ from the USB stick gets the answer from its install plan instead.
   For a terminal that survives dropped connections, run
   `mosh <mac> -- tmux new -A -s main`.
 
-It then copies `macos/bin/update` into `~/.local/bin`. Everything is safe to
+It then copies `macos/bin/update` and `common/bin/tools` into `~/.local/bin`. Everything is safe to
 re-run.
 
 `update` upgrades Homebrew packages (`--greedy`, so self-updating apps too),
@@ -83,6 +83,7 @@ common/                shared across all machines
     fixaudio           best audio output/input via pactl (one-shot)
     fixaudio-watch     runs fixaudio on PipeWire card/sink/source changes
     ssh-agent-check    makes gcr-ssh-agent the only SSH agent (--fix)
+    tools              AWS CLI, gh and more from a container (needs only Docker)
   bash_functions/
     ongoing.sh         `ongoing`: update and open the repos in an Obsidian note
   systemd/user/
@@ -92,6 +93,10 @@ common/                shared across all machines
     kill-chat-apps.desktop  dash button that pkills Discord and Zoom
   sysctl.d/
     60-inotify.conf    raise inotify watch limits (IDEs + Obsidian ENOSPC)
+
+containers/
+  tools/               Dockerfile behind `tools`
+.devcontainer/         the same image, for VS Code's "Reopen in Container"
 
 debian/                apt-based hosts
   provision.sh         backports kernel, CLI tooling, Docker CE, VS Code,
@@ -240,6 +245,49 @@ existing apt/dnf sources, and up-to-date destination files are all no-ops.
   starve Obsidian and other file watchers (`ENOSPC: System limit for number
   of file watchers reached`). Installed to `/etc/sysctl.d/` and applied
   immediately; Debian 13+ ignores `/etc/sysctl.conf`.
+
+## Standard tools in a container
+
+`tools` runs the AWS CLI, `gh`, git, jq, ripgrep, Node, Python, the Docker CLI,
+the devcontainer CLI and a few others from one image, so a machine needs
+nothing but Docker. `install.sh` installs it. On a machine you don't want to
+provision, fetch just the script; the first run builds the image from GitHub:
+
+```sh
+mkdir -p ~/.local/bin
+curl -fsSL https://raw.githubusercontent.com/SomeEngineer42/workstation/main/common/bin/tools -o ~/.local/bin/tools
+chmod +x ~/.local/bin/tools
+~/.local/bin/tools
+```
+
+```sh
+tools                               # a shell with everything
+tools aws sts get-caller-identity   # one command
+tools --update                      # rebuild with the newest versions
+tools --versions
+```
+
+- Nothing in the image is pinned, so `tools --update` is the whole upgrade
+  story. After 30 days it reminds you. A failed update keeps the old image.
+- It sees the current repo at its real path, plus `~/.aws`, `~/.ssh`,
+  `~/.config/gh`, your git config and the SSH agent, so logins are shared with
+  the host. It never mounts all of `~`. Anything else written is discarded.
+- `gh` logins the host keeps in its keyring aren't visible inside. Run
+  `tools gh auth login` once; that stores the token in plain text in
+  `~/.config/gh/hosts.yml`.
+- On a Mac, the browser can't reach the container to finish a login: use
+  `aws login --remote` or `aws sso login --use-device-code`. The SSH agent
+  isn't passed through there either.
+- `--docker` adds the host's Docker socket, which amounts to root on the host,
+  for things like `tools --docker devcontainer up --workspace-folder .`.
+- Project tools such as the CDK stay in each project's `package.json`.
+
+To add a tool, edit [containers/tools/Dockerfile](containers/tools/Dockerfile)
+and try it before pushing:
+
+```sh
+TOOLS_CONTEXT=$PWD/containers/tools common/bin/tools --update
+```
 
 ## SSH agent
 

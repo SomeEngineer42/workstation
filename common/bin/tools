@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+#
+# ─────────────────────────────────────────────────────────────
+# Source: https://github.com/SomeEngineer42/workstation
+#   Path in repo:  common/bin/tools
+#   Installed to:  ~/.local/bin/tools  (a copy, not a symlink)
+#
+# If you're reading this on the machine and want to change it,
+# edit the file in the workstation repo and re-run install.sh.
+# Do not edit the installed copy directly — install.sh will
+# overwrite it on the next run.
+# ─────────────────────────────────────────────────────────────
+
+# Run the AWS CLI, gh and other standard tools from a container, so the
+# machine needs only Docker.
+#
+# Usage:
+#   tools                    a shell with every tool
+#   tools aws s3 ls          run one command
+#   tools --docker <cmd>     also give it the host's Docker (root-equivalent)
+#   tools --update           rebuild with the newest version of everything
+#   tools --versions         what's in the image
+#
+# The first run builds the image from GitHub. To build from a checkout, set
+# TOOLS_CONTEXT=<repo>/containers/tools and run `tools --update`.
+#
+# It sees the current repo (or folder, outside a repo) at its real path, plus
+# ~/.aws, ~/.ssh, the gh and git config, and the SSH agent. Logins therefore
+# persist and are shared with the host. Nothing else you write is kept.
+
+# Works with macOS's bash 3.2.
+set -euo pipefail
+
+IMAGE=workstation-tools
+CONTEXT="${TOOLS_CONTEXT:-https://github.com/SomeEngineer42/workstation.git#main:containers/tools}"
+STALE_DAYS=30
+
+die() { printf 'tools: %s\n' "$1" >&2; exit 1; }
+
+build() {
+    # The tag moves only if the build succeeds, so a failed update leaves the
+    # old image working.
+    local old
+    old="$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null || true)"
+    docker build --pull --no-cache --label "built=$(date +%s)" -t "$IMAGE" "$CONTEXT" >&2
+    if [[ -n "$old" && "$old" != "$(docker image inspect -f '{{.Id}}' "$IMAGE")" ]]; then
+        docker image rm "$old" >/dev/null 2>&1 || true
+    fi
+}
+
+VERSIONS='
+aws --version
+gh --version | head -1
+git --version
+docker --version
+echo "devcontainer $(devcontainer --version)"
+echo "node $(node --version)"
+python3 --version
+jq --version
+rg --version | head -1'
+
+command -v docker >/dev/null || die "docker is not installed"
+
+WITH_DOCKER=0
+case "${1:-}" in
+    -h|--help)  sed -n '/^# Run the AWS/,/^$/{s/^# \{0,1\}//;p;}' "$0"; exit 0 ;;
+    --update)   build; exec "$0" --versions ;;
+    --versions) set -- bash -c "$VERSIONS" ;;
+    --docker)   WITH_DOCKER=1; shift ;;
+    --)         shift ;;
+    -*)         die "unknown option: $1 (try --help)" ;;
+esac
+(( $# )) || set -- bash
+
+if ! built="$(docker image inspect -f '{{index .Config.Labels "built"}}' "$IMAGE" 2>/dev/null)"; then
+    docker info >/dev/null 2>&1 || die "can't reach the Docker daemon"
+    echo "tools: building the image (first run only)" >&2
+    build
+elif [[ -t 2 && "$built" =~ ^[0-9]+$ ]]; then
+    age=$(( ($(date +%s) - built) / 86400 ))
+    (( age < STALE_DAYS )) || echo "tools: image is $age days old; run 'tools --update'" >&2
+fi
+
+args=(run --rm --init --interactive
+    --security-opt label=disable       # SELinux (Fedora) blocks bind mounts otherwise
+    --hostname tools
+    --env HOST_UID="$(id -u)" --env HOST_GID="$(id -g)" --env HOST_USER="$(id -un)"
+    --env HOME="$HOME")
+[[ -t 0 && -t 1 ]] && args+=(--tty --env TERM)
+
+mount() { args+=(--mount "type=bind,source=$1,target=$1"); }
+
+# ---------- logins and config ----------
+mkdir -p "$HOME/.aws" "$HOME/.config/gh" "$HOME/.ssh"
+chmod 700 "$HOME/.ssh"
+for p in "$HOME/.aws" "$HOME/.config/gh" "$HOME/.config/git" "$HOME/.ssh" "$HOME/.gitconfig"; do
+    [[ -e "$p" ]] && mount "$p"
+done
+for v in AWS_PROFILE AWS_REGION AWS_DEFAULT_REGION AWS_ACCESS_KEY_ID \
+         AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN GH_TOKEN GITHUB_TOKEN; do
+    args+=(--env "$v")                 # passed only if set
+done
+
+if [[ "$(uname -s)" == Linux ]]; then
+    # `aws login` and `aws sso login` finish by sending the browser to a port
+    # on localhost. On a Mac, use `aws login --remote` or
+    # `aws sso login --use-device-code`.
+    args+=(--network host)
+    if [[ -S "${SSH_AUTH_SOCK:-}" ]]; then
+        args+=(--mount "type=bind,source=$SSH_AUTH_SOCK,target=/run/ssh-agent.sock"
+               --env SSH_AUTH_SOCK=/run/ssh-agent.sock)
+    fi
+fi
+(( WITH_DOCKER )) && args+=(--mount "type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock")
+
+# ---------- the current repo ----------
+here="$(pwd -P)"
+root="$here"
+while [[ "$root" != / && ! -e "$root/.git" ]]; do root="$(dirname "$root")"; done
+[[ "$root" == / ]] && root="$here"
+case "$HOME/" in
+    "${root%/}"/*)
+        # Never hand over the whole home directory (or anything above it).
+        echo "tools: files in $here are not visible; cd into a project first" >&2
+        here="$HOME" ;;
+    *)
+        mount "$root"
+        # A linked worktree keeps its git data in the main checkout.
+        if [[ -f "$root/.git" ]]; then
+            gitdir="$(sed -n 's/^gitdir: //p' "$root/.git")"
+            case "$gitdir" in /*/worktrees/*) mount "${gitdir%/worktrees/*}" ;; esac
+        fi ;;
+esac
+
+exec docker "${args[@]}" --workdir "$here" "$IMAGE" "$@"

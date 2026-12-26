@@ -1,0 +1,18 @@
+{
+	"name": "Workstation tools",
+	"build": {
+		"dockerfile": "../containers/tools/Dockerfile",
+		"context": "../containers/tools"
+	},
+
+	// Use the logins already on the host. See common/bin/tools for the same
+	// container without VS Code.
+	"initializeCommand": "mkdir -p ~/.aws ~/.config/gh",
+	"mounts": [
+		"source=${localEnv:HOME}/.aws,target=/home/node/.aws,type=bind",
+		"source=${localEnv:HOME}/.config/gh,target=/home/node/.config/gh,type=bind"
+	],
+
+	"remoteUser": "node",
+	"updateRemoteUserUID": true
+}

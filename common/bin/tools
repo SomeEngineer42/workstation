@@ -20,6 +20,7 @@
 #   tools --docker <cmd>     also give it the host's Docker (root-equivalent)
 #   tools --update           rebuild with the newest version of everything
 #   tools --versions         what's in the image
+#   tools --identity         which identity applies here, and why
 #
 # The first run builds the image from GitHub. To build from a checkout, set
 # TOOLS_CONTEXT=<repo>/containers/tools and run `tools --update`.
@@ -27,6 +28,13 @@
 # It sees the current repo (or folder, outside a repo) at its real path, plus
 # ~/.aws, ~/.ssh, the gh and git config, and the SSH agent. Logins therefore
 # persist and are shared with the host. Nothing else you write is kept.
+#
+# Identities: put a name in a file called .tools-identity in any folder, and
+# everything below it uses that identity's own logins, from
+# ~/.config/tools/<name>/ (gh/, aws/, and an optional env file of KEY=value
+# lines), in place of ~/.config/gh and ~/.aws. The nearest file wins; one in ~
+# is the default. A file inside a repo is ignored, so a cloned repo can't
+# choose which logins it gets.
 
 # Works with macOS's bash 3.2.
 set -euo pipefail
@@ -62,15 +70,49 @@ rg --version | head -1'
 command -v docker >/dev/null || die "docker is not installed"
 
 WITH_DOCKER=0
+SHOW_IDENTITY=0
 case "${1:-}" in
     -h|--help)  sed -n '/^# Run the AWS/,/^$/{s/^# \{0,1\}//;p;}' "$0"; exit 0 ;;
     --update)   build; exec "$0" --versions ;;
     --versions) set -- bash -c "$VERSIONS" ;;
+    --identity) SHOW_IDENTITY=1 ;;
     --docker)   WITH_DOCKER=1; shift ;;
     --)         shift ;;
     -*)         die "unknown option: $1 (try --help)" ;;
 esac
 (( $# )) || set -- bash
+
+# ---------- where we are, and whose logins apply ----------
+here="$(pwd -P)"
+root="$here"
+while [[ "$root" != / && ! -e "$root/.git" ]]; do root="$(dirname "$root")"; done
+if [[ "$root" == / ]]; then
+    root="$here"; dir="$here"
+else
+    dir="$(dirname "$root")"           # start above the repo
+fi
+
+IDENTITY=""
+while :; do
+    f="${dir%/}/.tools-identity"
+    if [[ -f "$f" && -O "$f" ]]; then
+        read -r IDENTITY <"$f" || true
+        # Stop rather than fall back to some other login.
+        [[ "$IDENTITY" =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ]] \
+            || die "$f must hold one name (letters, digits, dashes)"
+        break
+    fi
+    [[ "$dir" == / ]] && break
+    dir="$(dirname "$dir")"
+done
+if (( SHOW_IDENTITY )); then
+    if [[ -n "$IDENTITY" ]]; then
+        echo "$IDENTITY (from $f; logins in $HOME/.config/tools/$IDENTITY)"
+    else
+        echo "none: using the host's ~/.config/gh and ~/.aws"
+    fi
+    exit 0
+fi
 
 if ! built="$(docker image inspect -f '{{index .Config.Labels "built"}}' "$IMAGE" 2>/dev/null)"; then
     docker info >/dev/null 2>&1 || die "can't reach the Docker daemon"
@@ -83,21 +125,36 @@ fi
 
 args=(run --rm --init --interactive
     --security-opt label=disable       # SELinux (Fedora) blocks bind mounts otherwise
-    --hostname tools
+    --hostname "tools${IDENTITY:+-$IDENTITY}"
     --env HOST_UID="$(id -u)" --env HOST_GID="$(id -g)" --env HOST_USER="$(id -un)"
     --env HOME="$HOME")
 [[ -t 0 && -t 1 ]] && args+=(--tty --env TERM)
 
-mount() { args+=(--mount "type=bind,source=$1,target=$1"); }
+mount() { args+=(--mount "type=bind,source=$1,target=${2:-$1}"); }
 
 # ---------- logins and config ----------
-mkdir -p "$HOME/.aws" "$HOME/.config/gh" "$HOME/.ssh"
+mkdir -p "$HOME/.ssh"
 chmod 700 "$HOME/.ssh"
-for p in "$HOME/.aws" "$HOME/.config/gh" "$HOME/.config/git" "$HOME/.ssh" "$HOME/.gitconfig"; do
+for p in "$HOME/.config/git" "$HOME/.ssh" "$HOME/.gitconfig"; do
     [[ -e "$p" ]] && mount "$p"
 done
-for v in AWS_PROFILE AWS_REGION AWS_DEFAULT_REGION AWS_ACCESS_KEY_ID \
-         AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN GH_TOKEN GITHUB_TOKEN; do
+pass=(AWS_REGION AWS_DEFAULT_REGION)
+if [[ -n "$IDENTITY" ]]; then
+    id_dir="$HOME/.config/tools/$IDENTITY"
+    (umask 077; mkdir -p "$id_dir/gh" "$id_dir/aws")
+    mount "$id_dir/gh" "$HOME/.config/gh"
+    mount "$id_dir/aws" "$HOME/.aws"
+    [[ -f "$id_dir/env" ]] && args+=(--env-file "$id_dir/env")
+else
+    mkdir -p "$HOME/.aws" "$HOME/.config/gh"
+    mount "$HOME/.aws"
+    mount "$HOME/.config/gh"
+    # Only here: with an identity, a token or profile left over in the shell
+    # would silently override it.
+    pass+=(AWS_PROFILE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+           AWS_SESSION_TOKEN GH_TOKEN GITHUB_TOKEN)
+fi
+for v in "${pass[@]}"; do
     args+=(--env "$v")                 # passed only if set
 done
 
@@ -114,10 +171,6 @@ fi
 (( WITH_DOCKER )) && args+=(--mount "type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock")
 
 # ---------- the current repo ----------
-here="$(pwd -P)"
-root="$here"
-while [[ "$root" != / && ! -e "$root/.git" ]]; do root="$(dirname "$root")"; done
-[[ "$root" == / ]] && root="$here"
 case "$HOME/" in
     "${root%/}"/*)
         # Never hand over the whole home directory (or anything above it).

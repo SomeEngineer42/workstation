@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+#
+# ─────────────────────────────────────────────────────────────
+# Source: https://github.com/SomeEngineer42/workstation
+#   Path in repo:  common/bin/stay-awake-on-ac
+#   Installed to:  ~/.local/bin/stay-awake-on-ac  (a copy, not a symlink)
+#
+# If you're reading this on the machine and want to change it,
+# edit the file in the workstation repo and re-run install.sh.
+# Do not edit the installed copy directly — install.sh will
+# overwrite it on the next run.
+# ─────────────────────────────────────────────────────────────
+"""Hold a GNOME idle inhibitor while on AC power, and drop it on battery.
+
+While held, the screen doesn't blank or auto-lock (install.sh turns off idle
+suspend on AC). Super+L and suspending by hand still work. GNOME's own blank
+and lock settings can't tell AC from battery, so they are left alone and apply
+again as soon as the machine is unplugged. GNOME also drops the inhibitor if
+this process dies, so a crash brings locking back.
+"""
+
+import os
+
+import gi
+
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib
+
+SM = "org.gnome.SessionManager"
+SM_PATH = "/org/gnome/SessionManager"
+UPOWER = "org.freedesktop.UPower"
+UPOWER_PATH = "/org/freedesktop/UPower"
+INHIBIT_IDLE = 8
+
+
+def log(msg):
+    print(f"stay-awake-on-ac: {msg}", flush=True)
+
+
+class StayAwake:
+    def __init__(self):
+        self.cookie = None
+        self.session = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        self.upower = Gio.DBusProxy.new_for_bus_sync(
+            Gio.BusType.SYSTEM, Gio.DBusProxyFlags.NONE, None,
+            UPOWER, UPOWER_PATH, UPOWER, None,
+        )
+        self.upower.connect("g-properties-changed", self.on_change)
+        self.upower.connect("notify::g-name-owner", self.on_change)
+        self.sync()
+
+    def on_change(self, *_):
+        try:
+            self.sync()
+        except GLib.Error as e:
+            # Exiting releases the inhibitor; systemd starts us afresh.
+            log(f"failed, exiting: {e.message}")
+            os._exit(1)
+
+    def on_ac(self):
+        # Unknown (UPower not running) counts as battery: keep locking.
+        value = self.upower.get_cached_property("OnBattery")
+        return value is not None and not value.unpack()
+
+    def call(self, method, args, reply=None):
+        return self.session.call_sync(
+            SM, SM_PATH, SM, method, args,
+            GLib.VariantType(reply) if reply else None,
+            Gio.DBusCallFlags.NONE, 5000, None,
+        )
+
+    def sync(self):
+        on_ac = self.on_ac()
+        if on_ac and self.cookie is None:
+            args = GLib.Variant(
+                "(susu)",
+                ("stay-awake-on-ac", 0, "Plugged in", INHIBIT_IDLE),
+            )
+            (self.cookie,) = self.call("Inhibit", args, "(u)").unpack()
+            log("on AC: no blanking or auto-lock")
+        elif not on_ac and self.cookie is not None:
+            self.call("Uninhibit", GLib.Variant("(u)", (self.cookie,)))
+            self.cookie = None
+            log("on battery: normal blanking and locking")
+
+
+if __name__ == "__main__":
+    StayAwake()
+    GLib.MainLoop().run()

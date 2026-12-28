@@ -82,12 +82,18 @@ common/                shared across all machines
     fixdisplays-watch  runs fixdisplays on Mutter MonitorsChanged
     fixaudio           best audio output/input via pactl (one-shot)
     fixaudio-watch     runs fixaudio on PipeWire card/sink/source changes
+    stay-awake-on-ac   on AC: no screen blanking or auto-lock
     ssh-agent-check    makes gcr-ssh-agent the only SSH agent (--fix)
   bash_functions/
     ongoing.sh         `ongoing`: update and open the repos in an Obsidian note
   systemd/user/
     fixdisplays.service
     fixaudio.service
+    stay-awake-on-ac.service  not on workers
+  systemd/logind.conf.d/
+    60-workstation-lid.conf  lid does nothing on AC (not on workers)
+  udev/rules.d/
+    80-nvidia-hdmi-awake.rules  RTX 3060 Mobile: keep HDMI port detecting
   applications/
     kill-chat-apps.desktop  dash button that pkills Discord and Zoom
   sysctl.d/
@@ -95,7 +101,8 @@ common/                shared across all machines
 
 debian/                apt-based hosts
   provision.sh         backports kernel, CLI tooling, Docker CE, VS Code,
-                       Claude Desktop, Chrome, Beyond Compare, apt/journal caps,
+                       Claude Desktop, Chrome, Beyond Compare, Dash to Dock,
+                       apt/journal caps,
                        login screen stays awake on AC
   bootstrap.sh         installs Debian from a live USB: LUKS root, optional
                        encrypted data disks or btrfs pool, GNOME; first login
@@ -110,7 +117,7 @@ debian/                apt-based hosts
   bin/update           apt upgrade + local .deb + GlobalProtect + Zoom + Discord
 
 fedora/                dnf-based hosts
-  provision.sh         Docker CE, VS Code, prerequisites
+  provision.sh         Docker CE, VS Code, Dash to Dock, prerequisites
   bin/update           dnf upgrade + local .rpm + GlobalProtect + Zoom
 
 macos/                 Macs
@@ -130,8 +137,9 @@ install.sh             Asks once if this is a worker machine (saved in
                        ~/.bash_functions (adds a loader to ~/.bashrc if
                        none exists), desktop entries into
                        ~/.local/share/applications, and units into
-                       ~/.config/systemd/user. Idempotently pins the
-                       kill-chat-apps entry to the GNOME dash.
+                       ~/.config/systemd/user. Sets the GNOME
+                       desktop defaults, and the dock apps if the dock was
+                       never changed.
 ```
 
 ## New machine from the workstation USB stick
@@ -224,7 +232,29 @@ matching `provision.sh` (installs Docker CE, VS Code, and prerequisites via
 the official upstream repos), then **copies** `common/` + the per-OS `bin/`
 and systemd units into `~/.local/bin` and `~/.config/systemd/user`.
 
-On a worker machine (see the question above) it also sets GNOME to never
+It also sets these GNOME defaults, again on every run:
+
+- Dash to Dock is enabled (after a first install, from the next login)
+- Dash to Dock: clicking an app focuses it or shows its window previews; no
+  apps button or trash. Which monitor it is on is yours to set per machine
+- one fixed workspace instead of dynamic ones
+- Alt+Tab switches between windows; Super+Tab still switches between apps
+- dark mode with the purple accent colour (GNOME 47+ for the accent)
+
+The dock's apps are set only once: Terminal, Files, Firefox, Chrome, Claude
+and the kill-chat-apps button replace the distro's defaults, skipping any that
+aren't installed. A dock you have changed in any way is never touched. To
+get this set back, run `gsettings reset org.gnome.shell favorite-apps`, then
+`install.sh`.
+
+On a machine that is **not** a worker, while it is plugged in it never
+suspends, blanks or locks by itself, and closing the lid does nothing.
+Anyone who walks up to it can use it, so press Super+L before leaving it.
+On battery, GNOME's normal blanking, locking and suspend apply. To go back to
+normal locking on AC until the next `install.sh`:
+`systemctl --user disable --now stay-awake-on-ac`.
+
+On a worker machine (see the question above) it instead sets GNOME to never
 suspend on AC, to blank the screen after 10 minutes and to skip animations
 (remote desktop), and warns if no SSH server is running.
 
@@ -238,6 +268,7 @@ existing apt/dnf sources, and up-to-date destination files are all no-ops.
 - Prerequisites: `curl`, `jq`, `git`, `python3`, python GObject bindings
 - Docker CE (docker.com repo) + compose plugin; adds `$USER` to `docker` group
 - VS Code (Microsoft repo)
+- Dash to Dock GNOME extension (distro package)
 - Debian only: kernel and headers from `<codename>-backports`; CLI and build
   tooling; Claude Desktop, Chrome, and Beyond Compare from their vendor repos;
   apt no longer keeps downloaded `.deb`s and the journal is capped at 500M.

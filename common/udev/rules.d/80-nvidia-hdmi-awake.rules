@@ -1,0 +1,15 @@
+# ─────────────────────────────────────────────────────────────
+# Source: https://github.com/SomeEngineer42/workstation
+#   Path in repo:  common/udev/rules.d/80-nvidia-hdmi-awake.rules
+#   Installed to:  /etc/udev/rules.d/80-nvidia-hdmi-awake.rules  (a copy, not a symlink)
+#
+# If you're reading this on the machine and want to change it,
+# edit the file in the workstation repo and re-run install.sh.
+# Do not edit the installed copy directly — install.sh will
+# overwrite it on the next run.
+# ─────────────────────────────────────────────────────────────
+# GeForce RTX 3060 Mobile (10de:2520): keep the GPU awake. When it
+# runtime-suspends under nouveau, monitors on the HDMI port it drives are not
+# detected. See debian/hardware-quirks.md.
+# "bind" matters: nouveau re-enables autosuspend while it loads, after "add".
+ACTION=="add|bind|change", SUBSYSTEM=="pci", ATTR{vendor}=="0x10de", ATTR{device}=="0x2520", ATTR{power/control}="on"

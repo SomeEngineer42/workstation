@@ -1,0 +1,23 @@
+# ─────────────────────────────────────────────────────────────
+# Source: https://github.com/SomeEngineer42/workstation
+#   Path in repo:  common/systemd/user/stay-awake-on-ac.service
+#   Installed to:  ~/.config/systemd/user/stay-awake-on-ac.service  (a copy, not a symlink)
+#
+# If you're reading this on the machine and want to change it,
+# edit the file in the workstation repo and re-run install.sh.
+# Do not edit the installed copy directly — install.sh will
+# overwrite it on the next run.
+# ─────────────────────────────────────────────────────────────
+[Unit]
+Description=No screen blanking or auto-lock while plugged in (GNOME)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/stay-awake-on-ac
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

@@ -99,6 +99,13 @@ install_cli_tools() {
         remmina remmina-plugin-vnc
 }
 
+# ---------- GNOME extensions ----------
+install_gnome_extensions() {
+    say "GNOME extensions"
+    # install.sh enables it, per user.
+    apt_install gnome-shell-extension-dashtodock
+}
+
 # ---------- backports (current kernels) ----------
 install_backports() {
     say "Debian backports"
@@ -251,6 +258,7 @@ main() {
     refresh
     install_kernel
     install_cli_tools
+    install_gnome_extensions
     install_docker
     install_vscode
     install_claude_desktop

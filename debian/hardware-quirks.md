@@ -69,6 +69,11 @@ plan: without the NVIDIA driver they can leave ports wired to that GPU (HDMI
 on the FX516PM) dead. If an external monitor stays dark, use the laptop's own
 screen.
 
+When this GPU runtime-suspends under nouveau, monitors on its HDMI port are
+not detected. `install.sh` installs `80-nvidia-hdmi-awake.rules`, which keeps
+it awake (it uses more battery). Until the first login has run it, HDMI may
+stay dark. Check with `cat /sys/bus/pci/devices/0000:01:00.0/power/control`: `on`.
+
 Leave the proprietary driver until the new system is up and has a backup. It
 is built by DKMS against the running kernel, and Debian 13's 550 driver is
 much older than the backports kernel, so that build may fail. Not tried yet:

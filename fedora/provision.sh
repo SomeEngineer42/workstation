@@ -34,6 +34,13 @@ install_prereqs() {
     dnf_install curl jq git python3 python3-gobject dnf-plugins-core tmux mosh
 }
 
+# ---------- GNOME extensions ----------
+install_gnome_extensions() {
+    say "GNOME extensions"
+    # install.sh enables it, per user.
+    dnf_install gnome-shell-extension-dash-to-dock
+}
+
 # ---------- Docker CE (docker.com repo) ----------
 # Note: Fedora also ships podman/moby-engine. We explicitly install Docker CE
 # from docker.com since that's what was requested.
@@ -98,6 +105,7 @@ main() {
     if ! [[ -r /etc/os-release ]]; then echo "cannot read /etc/os-release" >&2; exit 1; fi
     need_sudo
     install_prereqs
+    install_gnome_extensions
     install_docker
     install_vscode
     printf '\n%sDone.%s\n' "$BOLD" "$RESET"

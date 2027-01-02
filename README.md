@@ -43,10 +43,13 @@ from the USB stick gets the answer from its install plan instead.
   adopted by Homebrew instead of failing, so `update` keeps them current.
 - colima is the Docker runtime (no Docker Desktop) and starts at login.
 - `~/.local/bin` on PATH and pyenv in `~/.zshrc`.
-- Worker machines only: on AC power the Mac never sleeps when idle, so it
-  stays reachable over SSH, but the display turns off after 10 minutes.
-  Battery settings are unchanged. Keep the lid open: a closed lid still
-  sleeps the Mac unless an external display is attached. Turn on Remote
+- Worker machines only: on AC power the Mac never sleeps, even with the lid
+  closed, so it stays reachable over SSH, but the display turns off after 10
+  minutes. Battery settings are unchanged, so a closed lid on battery still
+  sleeps it. The closed-lid part is a launchd agent that starts when you log
+  in, so log in once after a restart. To undo it, run
+  `launchctl bootout gui/$(id -u)/workstation.stay-awake` and delete
+  `~/Library/LaunchAgents/workstation.stay-awake.plist`. Turn on Remote
   Login yourself (System Settings > General > Sharing); the script only
   warns if it is off. Other Macs' power settings are left alone, and
   answering no later doesn't undo these.
@@ -121,8 +124,10 @@ macos/                 Macs
   Brewfile             CLI tools, colima, and apps for `brew bundle`
   provision.sh         Command Line Tools, Homebrew, adopt existing apps,
                        Brewfile, colima at login, zsh PATH and pyenv,
-                       workers: awake on AC, display off after 10 min,
+                       workers: awake on AC (lid closed too), display off
+                       after 10 min,
                        no animations or desktop widgets (VNC)
+  launchd/             workstation.stay-awake, for workers
   bin/update           Homebrew (--greedy) + App Store + GP Connect +
                        Apple updates
 

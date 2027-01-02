@@ -12,8 +12,9 @@
 #   4. colima as the Docker runtime, started at login
 #   5. Shell startup: ~/.local/bin on PATH, pyenv
 #   6. Worker machines only (install.sh asks, and saves the answer in
-#      ~/.config/workstation/machine): on AC never idle-sleep, so it is
-#      reachable over SSH, display off after 10 minutes; checks Remote Login
+#      ~/.config/workstation/machine): on AC never sleep, lid closed or not,
+#      so it is reachable over SSH, display off after 10 minutes; checks
+#      Remote Login
 #   7. Worker machines only: fewer animations and no desktop widgets, for
 #      VNC; checks Screen Sharing
 #
@@ -164,7 +165,7 @@ configure_shell() {
 # Other Macs keep whatever power settings they have; answering no later does
 # not undo these, so set them back in System Settings if a worker retires.
 #
-# On AC the Mac never idle-sleeps, so SSH always answers, but the display
+# On AC the Mac never sleeps, so SSH always answers, but the display
 # still turns off after 10 minutes so nothing stays lit on the panel.
 # Battery settings are left alone: a laptop in a bag should still sleep.
 #   sleep 0         never sleep when idle
@@ -172,8 +173,10 @@ configure_shell() {
 #   womp 1          wake for network access
 #   tcpkeepalive 1  keep connections alive through any sleep that does happen
 #   ttyskeepawake 1 an open SSH session keeps the Mac awake, on battery too
-# A closed lid still sleeps the Mac unless an external display, keyboard and
-# power are attached (clamshell mode), so leave the lid open when remote.
+# None of these stop a closed lid from sleeping the Mac. AWAKE_AGENT does: it
+# keeps `caffeinate -s` running while you're logged in, which only counts on AC.
+# `pmset disablesleep 1` would too, but on battery as well.
+AWAKE_AGENT="workstation.stay-awake"
 AC_POWER="sleep=0 displaysleep=10 womp=1 tcpkeepalive=1 ttyskeepawake=1"
 
 ac_power_value() {
@@ -185,7 +188,7 @@ ac_power_value() {
 }
 
 configure_power() {
-    say "power (workers: awake on AC, display off after 10 min)"
+    say "power (workers: awake on AC even with the lid closed, display off after 10 min)"
     local machine="$HOME/.config/workstation/machine"
     if ! grep -qx 'worker=yes' "$machine" 2>/dev/null; then
         ok "not a worker machine; power settings left alone"
@@ -203,6 +206,22 @@ configure_power() {
     if (( ${#args[@]} )); then
         sudo pmset -c "${args[@]}"
         ok "set on AC: ${args[*]}"
+    fi
+
+    local src="$MAC_DIR/launchd/$AWAKE_AGENT.plist" domain
+    local dst="$HOME/Library/LaunchAgents/$AWAKE_AGENT.plist"
+    domain="gui/$(id -u)"
+    if cmp -s "$src" "$dst" && launchctl print "$domain/$AWAKE_AGENT" >/dev/null 2>&1; then
+        ok "stays awake with the lid closed on AC"
+    else
+        mkdir -p "$HOME/Library/LaunchAgents"
+        cp "$src" "$dst"
+        launchctl bootout "$domain/$AWAKE_AGENT" 2>/dev/null || true
+        if launchctl bootstrap "$domain" "$dst"; then
+            ok "stays awake with the lid closed on AC, from now and at each login"
+        else
+            warn "$AWAKE_AGENT did not start; it will at your next login"
+        fi
     fi
 
     # Remote Login is a System Settings toggle (and may be managed by Jamf);
